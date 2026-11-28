@@ -81,6 +81,13 @@ fun main(args: Array<String>) {
         )
 
         var visible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(!autostart) }
+        val windowRef = androidx.compose.runtime.remember { java.util.concurrent.atomic.AtomicReference<java.awt.Window?>() }
+        // Hidden window content has a paused recomposer. Restore from the application composition,
+        // without waiting for a frame from the very window we need to make visible.
+        WindowActivationEffect(raise.intValue, windowState, { visible = true }, windowRef::get)
+        androidx.compose.runtime.LaunchedEffect(visible, windowState.isMinimized) {
+            app.ghostly.ui.components.AmbientMotion.visible.value = visible && !windowState.isMinimized
+        }
         val trayState = androidx.compose.ui.window.rememberTrayState()
         // New version → a Windows notification too, so the update can't go unnoticed behind the tray.
         androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -158,19 +165,7 @@ fun main(args: Array<String>) {
         ) {
             window.minimumSize = java.awt.Dimension(380, 600)
             if (hostOs == HostOs.WINDOWS) WindowsChrome.darkTitleBar(window)
-            androidx.compose.runtime.LaunchedEffect(raise.intValue) {
-                if (raise.intValue > 0) {
-                    visible = true
-                    windowState.isMinimized = false
-                    // Let Compose apply visibility and de-iconification before asking the OS for focus.
-                    androidx.compose.runtime.withFrameNanos { }
-                    activateWindow(window)
-                }
-            }
-            // Looping decorations stop while the window is in the tray or minimized (see Ambient.kt).
-            androidx.compose.runtime.LaunchedEffect(visible, windowState.isMinimized) {
-                app.ghostly.ui.components.AmbientMotion.visible.value = visible && !windowState.isMinimized
-            }
+            androidx.compose.runtime.SideEffect { windowRef.set(window) }
             GhostlyApp(c)
         }
     }

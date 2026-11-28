@@ -17,6 +17,11 @@ Tray and second-instance activation now share the same restore path, including a
 behind other windows. IPC activation is dispatched onto the AWT event thread. Quit disconnects outside
 that thread so it can continue processing window/tray events.
 
+Restore handling and ambient visibility tracking live in the application composition. A hidden
+window's content recomposer is paused, so activation inside that content cannot reliably unhide it.
+Restoring also must not wait for a frame from the hidden window. `ComposeWindowActivationTest` uses
+a real Compose window and checks repeated hiding/restoring, resumed content drawing and minimizing.
+
 ## Reproduce
 
 ```powershell
