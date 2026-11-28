@@ -1776,17 +1776,20 @@ class GhostlyController(
 
     fun bindExtraProxyCountry(ids: Set<String>, flag: String) {
         val candidates = extraProxyServers().filter { it.name.contains(flag) }
-        if (candidates.isEmpty()) return
+        var unavailable = 0
         updateSettings { s -> s.copy(extraProxies = s.extraProxies.map { x ->
             if (x.id !in ids) x else {
                 val old = extraProxyServer(x)
-                val target = candidates.minWithOrNull(compareBy<Server>(
-                    { it.isWhitelist != (old?.isWhitelist ?: false) },
-                    { it.protocol != old?.protocol }, { it.transport != old?.transport }, { it.security != old?.security },
-                ))
-                bound(x, target)
+                val target = old?.let {
+                    extraProxyCountryTarget(it, candidates.sortedBy { candidate -> profileOf(candidate.id)?.id != x.profileId })
+                }
+                if (target == null) {
+                    unavailable++
+                    x
+                } else bound(x, target)
             }
         }) }
+        if (unavailable > 0) toast(tr("Для {0} прокси нет такого типа сервера в выбранной стране", unavailable))
     }
 
     fun enableExtraProxies(ids: Set<String>, enabled: Boolean) = updateSettings { s ->

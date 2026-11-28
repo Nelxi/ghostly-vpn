@@ -2,6 +2,9 @@ package app.ghostly.ui.screens
 
 /** Desktop range/toggle selection; explicit checkboxes provide the same workflow on touch. */
 internal data class ProxySelection(val ids: Set<String> = emptySet(), val anchor: String? = null) {
+    /** Picking a server in a selected card applies to the whole selection. */
+    fun serverTargets(id: String): Set<String> = if (id in ids) ids else setOf(id)
+
     fun click(id: String, order: List<String>, toggle: Boolean, range: Boolean): ProxySelection {
         val end = order.indexOf(id)
         if (end < 0) return this

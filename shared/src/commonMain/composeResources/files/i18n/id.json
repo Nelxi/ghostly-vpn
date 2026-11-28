@@ -891,5 +891,6 @@
  "Сменить страну": "Ganti negara",
  "Сменить сервер": "Ganti server",
  "Выключить": "Nonaktifkan",
- "Скопировать адреса": "Salin alamat"
+ "Скопировать адреса": "Salin alamat",
+ "Для {0} прокси нет такого типа сервера в выбранной стране": "Jenis server ini tidak tersedia di negara yang dipilih untuk {0} proksi"
 }

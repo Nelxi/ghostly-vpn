@@ -891,5 +891,6 @@
  "Сменить страну": "Mamlakatni almashtirish",
  "Сменить сервер": "Serverni almashtirish",
  "Выключить": "O‘chirish",
- "Скопировать адреса": "Manzillarni nusxalash"
+ "Скопировать адреса": "Manzillarni nusxalash",
+ "Для {0} прокси нет такого типа сервера в выбранной стране": "Tanlangan mamlakatda {0} proksi uchun bunday server turi mavjud emas"
 }

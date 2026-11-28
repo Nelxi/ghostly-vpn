@@ -891,5 +891,6 @@
  "Сменить страну": "Change country",
  "Сменить сервер": "Change server",
  "Выключить": "Disable",
- "Скопировать адреса": "Copy addresses"
+ "Скопировать адреса": "Copy addresses",
+ "Для {0} прокси нет такого типа сервера в выбранной стране": "This server type is unavailable in the selected country for {0} proxies"
 }

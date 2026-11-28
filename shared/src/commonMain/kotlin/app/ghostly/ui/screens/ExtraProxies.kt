@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,39 +102,42 @@ internal fun ExtraProxiesSection(controller: GhostlyController, host: String) {
     // A port may be used once: by the main proxy or by one additional proxy.
     val mainPorts = setOf(s.socksPort, s.httpPort)
     if (order.isNotEmpty()) {
-        Text(tr("Выбрано: {0}", selection.ids.size), style = MaterialTheme.typography.labelLarge)
-        Row(Modifier.fillMaxWidth()) {
-            SoftButton(tr("Выбрать все"), { selection = ProxySelection(order.toSet(), order.firstOrNull()) }, Modifier.weight(1f))
-            SoftButton(tr("Снять выделение"), { selection = ProxySelection() }, Modifier.weight(1f))
-        }
-        if (controller.platform.isDesktop) Text(tr("Ctrl — выбрать несколько, Shift — диапазон"), style = MaterialTheme.typography.bodySmall, color = c.ink3)
-        if (selection.ids.isNotEmpty()) {
-            var countriesOpen by remember { mutableStateOf(false) }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    SoftButton(tr("Сменить страну"), { countriesOpen = true }, Modifier.fillMaxWidth())
-                    DropdownMenu(countriesOpen, { countriesOpen = false }, modifier = Modifier.heightIn(max = 360.dp)) {
-                        servers.mapNotNull { it.countryFlag() }.distinct().forEach { flag ->
-                            DropdownMenuItem(text = { Text(countryName(flag)) }, leadingIcon = { FlagIcon(flag, 14.dp) }, onClick = {
-                                countriesOpen = false
-                                controller.bindExtraProxyCountry(selection.ids, flag)
-                            })
-                        }
-                    }
+        GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(tr("Выбрано: {0}", selection.ids.size), style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SoftButton(tr("Выбрать все"), { selection = ProxySelection(order.toSet(), order.firstOrNull()) }, Modifier.weight(1f))
+                    SoftButton(tr("Снять выделение"), { selection = ProxySelection() }, Modifier.weight(1f))
                 }
-                Spacer(Modifier.width(8.dp))
-                ServerPicker(null, tr("Сменить сервер"), servers, Modifier.weight(1f)) { controller.bindExtraProxies(selection.ids, it.id) }
+                if (controller.platform.isDesktop) Text(tr("Ctrl — выбрать несколько, Shift — диапазон"), style = MaterialTheme.typography.bodySmall, color = c.ink3)
+                if (selection.ids.isNotEmpty()) {
+                    var countriesOpen by remember { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            SoftButton(tr("Сменить страну"), { countriesOpen = true }, Modifier.fillMaxWidth())
+                            DropdownMenu(countriesOpen, { countriesOpen = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+                                servers.mapNotNull { it.countryFlag() }.distinct().forEach { flag ->
+                                    DropdownMenuItem(text = { Text(countryName(flag)) }, leadingIcon = { FlagIcon(flag, 14.dp) }, onClick = {
+                                        countriesOpen = false
+                                        controller.bindExtraProxyCountry(selection.ids, flag)
+                                    })
+                                }
+                            }
+                        }
+                        ServerPicker(null, tr("Сменить сервер"), servers, Modifier.weight(1f)) { controller.bindExtraProxies(selection.ids, it.id) }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SoftButton(tr("Включить"), { controller.enableExtraProxies(selection.ids, true) }, Modifier.weight(1f))
+                        SoftButton(tr("Выключить"), { controller.enableExtraProxies(selection.ids, false) }, Modifier.weight(1f))
+                    }
+                    SoftButton(tr("Скопировать адреса"), {
+                        controller.platform.copyToClipboard(s.extraProxies.filter { it.id in selection.ids }.joinToString("\n") { it.address(host) })
+                        controller.toast(tr("Скопировано"))
+                    }, Modifier.fillMaxWidth())
+                }
             }
-            Row {
-                SoftButton(tr("Включить"), { controller.enableExtraProxies(selection.ids, true) })
-                SoftButton(tr("Выключить"), { controller.enableExtraProxies(selection.ids, false) })
-            }
-            SoftButton(tr("Скопировать адреса"), {
-                controller.platform.copyToClipboard(s.extraProxies.filter { it.id in selection.ids }.joinToString("\n") { it.address(host) })
-                controller.toast(tr("Скопировано"))
-            }, Modifier.fillMaxWidth())
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(14.dp))
     }
     s.extraProxies.forEach { x ->
         key(x.id) {
@@ -157,7 +161,7 @@ internal fun ExtraProxiesSection(controller: GhostlyController, host: String) {
             }
             ExtraProxyCard(x, controller, servers, host, clash, x.id in selection.ids, {
                 selection = selection.click(x.id, order, toggle = true, range = false)
-            }, m)
+            }, { picked -> controller.bindExtraProxies(selection.serverTargets(x.id), picked.id) }, m)
             Spacer(Modifier.height(10.dp))
         }
     }
@@ -175,14 +179,14 @@ internal fun ExtraProxiesSection(controller: GhostlyController, host: String) {
 }
 
 @Composable
-private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers: List<Server>, host: String, portClash: Boolean, selected: Boolean, onSelect: () -> Unit, modifier: Modifier) {
+private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers: List<Server>, host: String, portClash: Boolean, selected: Boolean, onSelect: () -> Unit, onServerPick: (Server) -> Unit, modifier: Modifier) {
     val c = Ghost.colors
     val update = { f: (ExtraProxy) -> ExtraProxy -> controller.updateExtraProxy(x.id, f) }
     val server = controller.extraProxyServer(x)
     GlassCard(modifier.fillMaxWidth().then(if (selected) Modifier.border(1.dp, c.accent, RoundedCornerShape(app.ghostly.ui.components.Radius.card)) else Modifier), padding = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(selected, { onSelect() })
-            ServerPicker(server, x.serverName, servers, Modifier.weight(1f)) { picked -> controller.haptic(); controller.bindExtraProxy(x.id, picked.id) }
+            ServerPicker(server, x.serverName, servers, Modifier.weight(1f)) { picked -> controller.haptic(); onServerPick(picked) }
             Spacer(Modifier.width(10.dp))
             Box(Modifier.clip(RoundedCornerShape(14.dp)).hoverSound().clickable { controller.haptic(); update { it.copy(enabled = !it.enabled) } }.padding(4.dp)) {
                 GhostSwitch(x.enabled)
@@ -237,7 +241,7 @@ private fun ServerPicker(server: Server?, lostName: String?, servers: List<Serve
     var query by remember { mutableStateOf("") }
     Box(modifier) {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface3).border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface3).border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
                 .hoverSound().clickable { open = true }.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

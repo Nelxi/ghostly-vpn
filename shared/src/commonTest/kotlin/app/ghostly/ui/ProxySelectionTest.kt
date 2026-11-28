@@ -7,6 +7,13 @@ import kotlin.test.assertEquals
 class ProxySelectionTest {
     private val order = listOf("a", "b", "c", "d", "e")
 
+    @Test fun serverPickedInSelectedCardTargetsEverySelectedProxy() {
+        val s = ProxySelection(setOf("a", "b", "c"), "a")
+        assertEquals(setOf("a", "b", "c"), s.serverTargets("b"))
+        assertEquals(setOf("d"), s.serverTargets("d"))
+        assertEquals(setOf("a"), ProxySelection().serverTargets("a"))
+    }
+
     @Test fun shiftUsesTheAnchorAndCtrlTogglesWithoutLosingOtherRows() {
         var s = ProxySelection().click("b", order, true, false)
         s = s.click("d", order, false, true)

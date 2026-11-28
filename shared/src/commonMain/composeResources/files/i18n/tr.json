@@ -891,5 +891,6 @@
  "Сменить страну": "Ülkeyi değiştir",
  "Сменить сервер": "Sunucuyu değiştir",
  "Выключить": "Devre dışı bırak",
- "Скопировать адреса": "Adresleri kopyala"
+ "Скопировать адреса": "Adresleri kopyala",
+ "Для {0} прокси нет такого типа сервера в выбранной стране": "Seçilen ülkede {0} proxy için bu sunucu türü kullanılamıyor"
 }
