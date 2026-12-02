@@ -14,10 +14,8 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import app.ghostly.i18n.tr
 
 class SubscriptionException(message: String, val definitive: Boolean = false) : Exception(message)
@@ -105,32 +103,14 @@ class SubscriptionClient(private val platform: PlatformInfo) {
                 door(GhostlyDomains.hostOf(u), address)?.let { add(Attempt(u, it, DOOR_DELAY_MS + i * 300)) }
             }
         }
-        val results = Channel<Pair<Attempt, Result<ParsedSubscription>>>(attempts.size)
-        val jobs = attempts.map { a ->
-            launch {
+        val answer = raceSubscription(attempts.map { a ->
+            suspend {
                 delay(a.delayMs)
-                results.send(a to runCatching { fetchOnce(a.client, a.url, idPrefix, if (mihomo) mihomoUserAgent else userAgent) })
+                fetchOnce(a.client, a.url, idPrefix, if (mihomo) mihomoUserAgent else userAgent)
             }
-        }
-        val ownTotal = attempts.count { it.url == url }
-        var ownFailed = 0
-        var error: Throwable? = null
-        repeat(attempts.size) {
-            val (a, r) = results.receive()
-            r.onSuccess { parsed ->
-                jobs.forEach { it.cancel() }
-                return@coroutineScope parsed.copy(ownAddressFailed = a.url != url && ownFailed == ownTotal)
-            }
-            if (a.url == url) ownFailed++
-            val e = r.exceptionOrNull()
-            // A real answer from the provider (e.g. "trial used", 404) beats network noise.
-            if (error == null || (e as? SubscriptionException)?.definitive == true) error = e
-            if ((e as? SubscriptionException)?.definitive == true) {
-                jobs.forEach { it.cancel() }
-                throw e
-            }
-        }
-        throw error ?: SubscriptionException(tr("Не удалось загрузить подписку"))
+        })
+        answer.value.copy(ownAddressFailed = attempts[answer.index].url != url &&
+            attempts.indices.filter { attempts[it].url == url }.all { it in answer.failed })
     }
 
     private suspend fun fetchOnce(client: HttpClient, url: String, idPrefix: String, ua: String, attested: Boolean = false): ParsedSubscription {
@@ -164,7 +144,9 @@ class SubscriptionClient(private val platform: PlatformInfo) {
         }
         val headers = response.headers.entries().associate { (k, v) -> k.lowercase() to v.joinToString(", ") }
         val parsed = SubscriptionParser.parse(body, headers, idPrefix)
-        if (parsed.servers.isEmpty()) throw SubscriptionException(tr("В подписке нет поддерживаемых серверов"), definitive = true)
+        // A node's camouflage page, a CDN challenge or an empty mirror is not an authoritative
+        // subscription. Other paths may still be downloading the actual provider response.
+        if (parsed.servers.isEmpty()) throw SubscriptionException(tr("В подписке нет поддерживаемых серверов"))
         return parsed.copy(fetchedFrom = url)
     }
 
