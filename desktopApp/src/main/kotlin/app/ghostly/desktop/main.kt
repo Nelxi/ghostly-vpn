@@ -26,11 +26,12 @@ fun main(args: Array<String>) {
     val platform = DesktopPlatform()
     var controller: GhostlyController? = null
     val raise = androidx.compose.runtime.mutableIntStateOf(0)
+    val showWindow = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
     // Second launch (e.g. a ghostly:// link) → hand the link to the running Ghostly and quit.
     val first = SingleInstance.acquire(platform.dataDir, args) { forwarded ->
         javax.swing.SwingUtilities.invokeLater {
             forwarded.firstOrNull { !it.startsWith("--") }?.let { link -> controller?.import(link) }
-            raise.intValue++
+            showWindow.get()?.invoke() ?: run { raise.intValue++ }
         }
     }
     if (!first) return
@@ -89,16 +90,6 @@ fun main(args: Array<String>) {
             app.ghostly.ui.components.AmbientMotion.visible.value = visible && !windowState.isMinimized
         }
         val trayState = androidx.compose.ui.window.rememberTrayState()
-        // New version → a Windows notification too, so the update can't go unnoticed behind the tray.
-        androidx.compose.runtime.LaunchedEffect(Unit) {
-            var told: String? = null
-            c.updater.offer.collect { o ->
-                if (o != null && o.version != told) {
-                    told = o.version
-                    trayState.sendNotification(androidx.compose.ui.window.Notification(tr("Вышла Ghostly {0}", o.version), tr("Открой Ghostly и нажми «Обновить» — установится само, настройки сохранятся.")))
-                }
-            }
-        }
         var trayHintShown by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         val scope = androidx.compose.runtime.rememberCoroutineScope()
         var quitting by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -116,7 +107,33 @@ fun main(args: Array<String>) {
         }
 
         fun show() {
-            raise.intValue++
+            restoreWindow(windowState, { visible = true }, windowRef::get)
+        }
+
+        androidx.compose.runtime.SideEffect { showWindow.set(::show) }
+        val labels = TrayLabels(tr("Открыть Ghostly"),
+            if (state is VpnState.Connected) tr("Отключить") else tr("Подключить"),
+            tr("Выход"), if (state is VpnState.Connected) tr("Ghostly — защищено") else "Ghostly")
+        val nativeTray = androidx.compose.runtime.remember {
+            WindowsTray.create(labels, ::show, { c.toggle() }, ::quit)
+        }
+        androidx.compose.runtime.DisposableEffect(nativeTray) {
+            onDispose { nativeTray?.close(); showWindow.set(null) }
+        }
+        androidx.compose.runtime.SideEffect { nativeTray?.update(labels) }
+        fun notify(title: String, text: String) {
+            if (nativeTray != null) nativeTray.notify(title, text)
+            else trayState.sendNotification(androidx.compose.ui.window.Notification(title, text))
+        }
+        // New version → a Windows notification too, so the update can't go unnoticed behind the tray.
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            var told: String? = null
+            c.updater.offer.collect { o ->
+                if (o != null && o.version != told) {
+                    told = o.version
+                    notify(tr("Вышла Ghostly {0}", o.version), tr("Открой Ghostly и нажми «Обновить» — установится само, настройки сохранятся."))
+                }
+            }
         }
 
         // ✕ keeps Ghostly (and the VPN) running in the tray, like other VPN clients.
@@ -125,11 +142,9 @@ fun main(args: Array<String>) {
             visible = false
             if (!trayHintShown) {
                 trayHintShown = true
-                trayState.sendNotification(
-                    androidx.compose.ui.window.Notification(
-                        tr("Ghostly работает в трее"),
-                        if (c.state.value is VpnState.Connected) tr("VPN остаётся включённым. Открыть — клик по призраку в трее.") else tr("Открыть — клик по призраку в трее."),
-                    ),
+                notify(
+                    tr("Ghostly работает в трее"),
+                    if (c.state.value is VpnState.Connected) tr("VPN остаётся включённым. Открыть — клик по призраку в трее.") else tr("Открыть — клик по призраку в трее."),
                 )
             }
         }
@@ -141,7 +156,7 @@ fun main(args: Array<String>) {
             javax.swing.SwingUtilities.invokeLater { quit() }
         }
 
-        if (icon != null) {
+        if (nativeTray == null && icon != null) {
             Tray(
                 icon = icon,
                 state = trayState,

@@ -1,0 +1,66 @@
+name: Release candidate (Android and Windows)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Shared tests
+        run: ./gradlew :shared:jvmTest --console=plain
+      # The maintainer signs these APKs locally; the private release key stays off CI.
+      - name: Build APKs
+        run: ./gradlew :androidApp:assembleRelease --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-android-release-candidate
+          compression-level: 0
+          path: |
+            androidApp/build/outputs/apk/release/*arm64*.apk
+            androidApp/build/outputs/apk/release/*armeabi*.apk
+            androidApp/build/outputs/apk/release/*universal*.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shared-test-results
+          path: shared/build/test-results/jvmTest
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Windows regression tests
+        run: ./gradlew :desktopApp:test --console=plain
+      - name: Windows app image
+        run: ./gradlew :desktopApp:createDistributable --console=plain
+      - name: Installer tooling
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Package Windows
+        shell: pwsh
+        run: ./tools/windows/build-installer.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" -ReuseAppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-windows-release-candidate
+          compression-level: 0
+          path: build/release/*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: desktopApp/build/test-results/test

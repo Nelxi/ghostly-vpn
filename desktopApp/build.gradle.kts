@@ -159,11 +159,15 @@ val fetchMihomoCore = tasks.register<FetchMihomoDesktop>("fetchMihomoCore") {
 tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(fetchXrayCore, fetchMihomoCore) }
 
 /** The one place to bump the desktop version (Windows/Linux use it as is, macOS as 1.x.y). */
-val ghostlyVersion = "0.3.66"
+val ghostlyVersion = "0.3.67"
 
 compose.desktop {
     application {
         mainClass = "app.ghostly.desktop.MainKt"
+        // Package the same supported runtime used by CI, independently of the local Gradle JDK.
+        javaHome = javaToolchains.launcherFor {
+            languageVersion.set(JavaLanguageVersion.of(21))
+        }.get().metadata.installationPath.asFile.absolutePath
         jvmArgs += listOf("-Dsun.java2d.uiScale.enabled=true", "-Xmx512m")
 
         nativeDistributions {

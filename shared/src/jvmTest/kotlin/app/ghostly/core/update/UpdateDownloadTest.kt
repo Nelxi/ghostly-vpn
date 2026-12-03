@@ -4,6 +4,13 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.io.DataInputStream
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import app.ghostly.core.vpn.LoopbackAuth
+import app.ghostly.core.vpn.LoopbackAuthenticator
+import kotlin.concurrent.thread
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
@@ -91,6 +98,79 @@ class UpdateDownloadTest {
         assertEquals(1f, seen.last())
         assertEquals(seen.sorted(), seen)
         assertFalse(part.exists())
+    }
+
+    @Test
+    fun connectedTunnelDownloadsWhenTheDirectHostCannotBeResolved() {
+        LoopbackAuthenticator.install()
+        SocksSite(body).use { proxy ->
+            runBlocking {
+                downloadVerifiedTo(target, listOf("http://updates-blocked.invalid/app.apk"), sha,
+                    body.size.toLong(), {}, socksPort = proxy.port)
+            }
+            assertContentEquals(body, target.readBytes())
+            val request = proxy.request.get(5, TimeUnit.SECONDS)
+            assertEquals("updates-blocked.invalid", request.first)
+            assertTrue(request.second.startsWith("GET /app.apk HTTP/1."), request.second)
+        }
+    }
+
+    @Test
+    fun disconnectedTunnelFallsBackToDirectWithoutLosingTheResumePart() {
+        val stoppedPort = ServerSocket(0).use { it.localPort }
+        part.writeBytes(body.copyOfRange(0, 50_000))
+        runBlocking {
+            downloadVerifiedTo(target, listOf(site.base + "/dl/app.apk"), sha,
+                body.size.toLong(), {}, socksPort = stoppedPort)
+        }
+        assertContentEquals(body, target.readBytes())
+        assertEquals(listOf("/dl/app.apk bytes=50000-"), site.requests)
+    }
+
+    /** A password-only SOCKS5 endpoint serving an HTTP download, with no direct DNS/HTTP path. */
+    private class SocksSite(body: ByteArray) : AutoCloseable {
+        private val server = ServerSocket(0).apply { soTimeout = 5_000 }
+        val port get() = server.localPort
+        val request = CompletableFuture<Pair<String, String>>()
+        private val worker = thread(isDaemon = true, name = "update-socks-test") {
+            try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val input = DataInputStream(socket.getInputStream())
+                    val output = socket.getOutputStream()
+                    check(input.readUnsignedByte() == 5)
+                    val methods = ByteArray(input.readUnsignedByte()).also { input.readFully(it) }
+                    check(2.toByte() in methods)
+                    output.write(byteArrayOf(5, 2)); output.flush()
+                    check(input.readUnsignedByte() == 1)
+                    val user = ByteArray(input.readUnsignedByte()).also { input.readFully(it) }.decodeToString()
+                    val pass = ByteArray(input.readUnsignedByte()).also { input.readFully(it) }.decodeToString()
+                    check(user == LoopbackAuth.user && pass == LoopbackAuth.pass)
+                    output.write(byteArrayOf(1, 0)); output.flush()
+                    check(input.readUnsignedByte() == 5 && input.readUnsignedByte() == 1)
+                    input.readUnsignedByte()
+                    val host = when (input.readUnsignedByte()) {
+                        3 -> ByteArray(input.readUnsignedByte()).also { input.readFully(it) }.decodeToString()
+                        1 -> ByteArray(4).also { input.readFully(it) }.joinToString(".") { (it.toInt() and 255).toString() }
+                        else -> error("Unexpected SOCKS address")
+                    }
+                    input.readUnsignedShort()
+                    output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0)); output.flush()
+                    val reader = input.bufferedReader()
+                    val firstLine = reader.readLine()
+                    while (!reader.readLine().isNullOrEmpty()) { }
+                    output.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    output.write(body); output.flush()
+                    request.complete(host to firstLine)
+                }
+            } catch (e: Exception) {
+                request.completeExceptionally(e)
+            }
+        }
+        override fun close() {
+            server.close()
+            worker.join(5_000)
+        }
     }
 
     @Test

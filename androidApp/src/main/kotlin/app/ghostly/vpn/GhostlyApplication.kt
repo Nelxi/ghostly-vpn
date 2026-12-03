@@ -405,8 +405,18 @@ class AndroidPlatform(private val context: Context) : PlatformInfo {
         else -> "Ghostly-Android-universal.apk"
     }
 
-    override suspend fun downloadVerified(urls: List<String>, sha256: String, size: Long, onProgress: (Float) -> Unit): String =
-        app.ghostly.core.update.downloadVerifiedTo(java.io.File(context.cacheDir, "updates/$updateAsset"), urls, sha256, size, onProgress)
+    override suspend fun downloadVerified(urls: List<String>, sha256: String, size: Long, onProgress: (Float) -> Unit): String {
+        val tunnelPort = when {
+            AndroidVpn.state.value is app.ghostly.core.vpn.VpnState.Connected -> AndroidVpn.appPort
+            app.ghostly.vpn.service.AndroidMihomo.state.value is app.ghostly.core.vpn.VpnState.Connected ->
+                app.ghostly.vpn.service.AndroidMihomo.appPort
+            else -> null
+        }
+        return app.ghostly.core.update.downloadVerifiedTo(
+            java.io.File(context.cacheDir, "updates/$updateAsset"), urls, sha256, size, onProgress,
+            socksPort = tunnelPort,
+        )
+    }
 
     override fun clearDownloadedUpdate() {
         java.io.File(context.cacheDir, "updates").deleteRecursively()

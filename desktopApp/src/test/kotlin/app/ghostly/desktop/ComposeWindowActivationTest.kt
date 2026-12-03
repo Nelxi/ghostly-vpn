@@ -3,7 +3,6 @@ package app.ghostly.desktop
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,6 +22,7 @@ import java.awt.Robot
 import javax.swing.Timer
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class ComposeWindowActivationTest {
     @Test
@@ -30,19 +30,36 @@ class ComposeWindowActivationTest {
         if (GraphicsEnvironment.isHeadless()) return
         configureDesktopRendering()
         var completed = 0
+        var usedNativeTray = false
+        var nativeTray: WindowsTray? = null
         application(exitProcessOnExit = false) {
             var visible by remember { mutableStateOf(true) }
-            var request by remember { mutableIntStateOf(0) }
             val state = rememberWindowState(size = DpSize(240.dp, 160.dp))
             val ref = remember { AtomicReference<java.awt.Window?>() }
             val robot = remember { Robot() }
-            WindowActivationEffect(request, state, { visible = true }, ref::get)
+            val restoreTimes = remember { mutableListOf<Long>() }
+            fun open() {
+                val began = System.nanoTime()
+                restoreWindow(state, { visible = true }, ref::get)
+                restoreTimes += (System.nanoTime() - began) / 1_000_000
+            }
+            val tray = remember {
+                WindowsTray.create(TrayLabels("Open test window", "Connect", "Exit", "Ghostly restore regression test"),
+                    ::open, {}, {}).also { usedNativeTray = it != null; nativeTray = it }
+            }
+            fun requestOpen() {
+                val hwnd = tray?.windowHandle
+                if (hwnd == null) open()
+                else com.sun.jna.platform.win32.User32.INSTANCE.PostMessage(hwnd, WindowsTray.COMMAND,
+                    com.sun.jna.platform.win32.WinDef.WPARAM(WindowsTray.OPEN.toLong()),
+                    com.sun.jna.platform.win32.WinDef.LPARAM(0))
+            }
             DisposableEffect(Unit) {
                 var ticks = 0
                 var phase = 0
                 var hiddenTicks = 0
                 val timer = Timer(100) {
-                    if (++ticks > 150) {
+                    if (++ticks > 400) {
                         exitApplication()
                     } else {
                         val window = ref.get()
@@ -53,7 +70,7 @@ class ComposeWindowActivationTest {
                             }
                             // Leave enough time for Compose to pause the hidden composition.
                             1 -> if (window != null && !window.isVisible && ++hiddenTicks >= 5) {
-                                request++
+                                requestOpen()
                                 phase = 2
                             }
                             2 -> if (visible && window?.isShowing == true && robot.getPixelColor(
@@ -64,7 +81,7 @@ class ComposeWindowActivationTest {
                                 phase = 3
                             }
                             3 -> if (state.isMinimized) {
-                                request++
+                                requestOpen()
                                 phase = 4
                             }
                             4 -> if (!state.isMinimized && window?.isShowing == true &&
@@ -72,13 +89,17 @@ class ComposeWindowActivationTest {
                                 completed++
                                 hiddenTicks = 0
                                 phase = 0
-                                if (completed == 3) exitApplication()
+                                if (completed == 20) exitApplication()
                             }
                         }
                     }
                 }
                 timer.start()
-                onDispose { timer.stop() }
+                onDispose {
+                    timer.stop()
+                    tray?.close()
+                    println("Window restore handler times (ms): $restoreTimes")
+                }
             }
             Window(onCloseRequest = ::exitApplication, state = state, visible = visible,
                 title = "Ghostly restore regression test") {
@@ -88,6 +109,8 @@ class ComposeWindowActivationTest {
                 }
             }
         }
-        assertEquals(3, completed, "Hidden/minimized Compose window must reopen without a render frame")
+        nativeTray?.awaitClosed()
+        assertEquals(20, completed, "Hidden/minimized Compose window must reopen without a render frame")
+        assertTrue(hostOs != HostOs.WINDOWS || usedNativeTray, "The Windows integration must use the native tray")
     }
 }

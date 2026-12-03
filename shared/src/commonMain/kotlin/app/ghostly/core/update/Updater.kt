@@ -189,8 +189,9 @@ class Updater(
         try {
             _step.value = UpdateStep.Downloading(0f)
             // Versioned folders first: a URL that never changes can't be served stale by a cache.
-            val urls = SERVERS.map { it + offer.version + "/" + offer.file } + MIRRORS.map { it + offer.file } +
-                "https://github.com/Nelxi/ghostly-vpn/releases/download/v${offer.version}/${offer.file}"
+            val urls = (SERVERS.map { it + offer.version + "/" + offer.file } +
+                "https://github.com/Nelxi/ghostly-vpn/releases/download/v${offer.version}/${offer.file}" +
+                MIRRORS.map { it + offer.file }).distinct()
             var nextNetworkCheck = 0L
             val path = try {
                 platform.downloadVerified(urls, offer.sha256, offer.size) { p ->

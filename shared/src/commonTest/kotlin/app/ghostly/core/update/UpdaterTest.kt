@@ -34,6 +34,7 @@ class UpdaterTest {
 
         var onScreen = true
         var downloads = 0
+        var downloadUrls = emptyList<String>()
         var launches = 0
         var cleanups = 0
         var download: suspend () -> Unit = {}
@@ -41,6 +42,7 @@ class UpdaterTest {
 
         override suspend fun downloadVerified(urls: List<String>, sha256: String, size: Long, onProgress: (Float) -> Unit): String {
             downloads++
+            downloadUrls = urls
             download()
             onProgress(0.5f)
             onProgress(1f)
@@ -72,6 +74,16 @@ class UpdaterTest {
     }
 
     private val hour = 3600_000L
+
+    @Test
+    fun anIndependentVersionedMirrorComesBeforeAliasesOfTheBlockedSite() = runTest {
+        val r = Rig()
+        r.updater.install(r.offer)
+        assertEquals(listOf(
+            "https://ghostlynex.fun/dl/1.1.0/Ghostly-Android.apk",
+            "https://github.com/Nelxi/ghostly-vpn/releases/download/v1.1.0/Ghostly-Android.apk",
+        ), r.platform.downloadUrls.take(2))
+    }
 
     @Test
     fun cleanupCannotDeleteAnActiveDownloadOrPreparedInstaller() = runTest {

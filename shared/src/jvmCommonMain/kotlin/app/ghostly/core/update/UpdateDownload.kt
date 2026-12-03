@@ -9,6 +9,8 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URI
 import java.security.MessageDigest
 
@@ -24,6 +26,11 @@ import java.security.MessageDigest
  */
 suspend fun downloadVerifiedTo(
     target: File, urls: List<String>, sha256: String, size: Long, onProgress: (Float) -> Unit,
+): String = downloadVerifiedTo(target, urls, sha256, size, onProgress, socksPort = null)
+
+suspend fun downloadVerifiedTo(
+    target: File, urls: List<String>, sha256: String, size: Long, onProgress: (Float) -> Unit,
+    socksPort: Int?,
 ): String = withContext(Dispatchers.IO) {
     val want = sha256.trim().lowercase()
     ensureParentDirectory(target)
@@ -37,15 +44,20 @@ suspend fun downloadVerifiedTo(
         if (it != part && it.name.startsWith(target.name + ".") && it.name.endsWith(".part")) it.delete()
     }
     var last: Exception? = null
-    for (url in urls) {
+    // Xray excludes its own Android package from the TUN to prevent recursion. App requests
+    // need the authenticated loopback proxy explicitly, even while the system says VPN is on.
+    val routes: List<Proxy?> = if (socksPort != null) {
+        listOf(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort)), null)
+    } else listOf(null)
+    for (proxy in routes) for (url in urls) {
         try {
             try {
-                fetchInto(part, url, want, size, onProgress)
+                fetchInto(part, url, want, size, onProgress, proxy)
             } catch (e: FileNotFoundException) {
                 // Android may evict a cache directory while we await a response. A resumed part
                 // can disappear too: retry this mirror once, recalculating its Range from disk.
                 if (part.exists()) throw e
-                fetchInto(part, url, want, size, onProgress)
+                fetchInto(part, url, want, size, onProgress, proxy)
             }
             target.delete()
             if (!part.renameTo(target)) throw IOException(tr("Не удалось сохранить файл обновления"))
@@ -66,7 +78,7 @@ suspend fun downloadVerifiedTo(
  * Returns normally only for a complete, matching file. A broken connection keeps the part for the next
  * try; anything that shows the part itself is wrong deletes it, so a bad part can never block updates.
  */
-private fun fetchInto(part: File, url: String, want: String, size: Long, onProgress: (Float) -> Unit) {
+private fun fetchInto(part: File, url: String, want: String, size: Long, onProgress: (Float) -> Unit, proxy: Proxy?) {
     ensureParentDirectory(part)
     var have = if (part.isFile) part.length() else 0L
     if (size > 0 && have >= size) {
@@ -75,7 +87,8 @@ private fun fetchInto(part: File, url: String, want: String, size: Long, onProgr
         part.delete()
         have = 0L
     }
-    val c = URI(url).toURL().openConnection() as HttpURLConnection
+    val address = URI(url).toURL()
+    val c = (if (proxy == null) address.openConnection() else address.openConnection(proxy)) as HttpURLConnection
     try {
         c.connectTimeout = 10_000
         c.readTimeout = 20_000
