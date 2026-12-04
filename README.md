@@ -3,7 +3,8 @@
 <h1 align="center">Ghostly VPN</h1>
 
 <p align="center">
-<b>VPN-сервис <a href="https://ghostlyvpn.com">ghostlyvpn.com</a> и его официальное приложение с открытым кодом</b><br>
+<b><a href="https://ghostlyvpn.com/">Официальный сайт Ghostly VPN (Гостли ВПН)</a></b><br>
+VPN-сервис на ghostlyvpn.com и его приложение с открытым кодом<br>
 для Android, Windows, macOS и Linux на ядрах Xray и mihomo.<br>
 Подписки VLESS · VMess · Trojan · Shadowsocks · Hysteria2 · XHTTP · Reality · Clash.
 </p>
@@ -35,7 +36,8 @@ Ghostly VPN — это VPN-сервис со своими серверами в 
 
 | | |
 |---|---|
-| Сайт | [ghostlyvpn.com](https://ghostlyvpn.com) |
+| Сайт | [ghostlyvpn.com](https://ghostlyvpn.com/) |
+| Скачать и установить | [ghostlyvpn.com/download](https://ghostlyvpn.com/download) |
 | Telegram-канал | [@GhostlyVpnRu](https://t.me/GhostlyVpnRu) |
 | Telegram-бот (подписка и оплата) | [@GhostlyVPNruBot](https://t.me/GhostlyVPNruBot) |
 | Поддержка | [@GhostlySupportBot](https://t.me/GhostlySupportBot) |
