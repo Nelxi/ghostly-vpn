@@ -27,6 +27,7 @@ class ProbeTest {
             if (url == Probe.DEFAULT_URL) {
                 done("good", 28)
                 done("retry", -1)
+                done("missing", Probe.UNAVAILABLE)
                 done("dead", -1)
             } else {
                 done("retry", 36)

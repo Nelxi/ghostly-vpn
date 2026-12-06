@@ -6,6 +6,7 @@ import android.net.VpnService
 import androidx.core.content.ContextCompat
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.Server
+import app.ghostly.core.vpn.Probe
 import app.ghostly.core.vpn.Traffic
 import app.ghostly.core.vpn.VpnBackend
 import app.ghostly.core.vpn.VpnState
@@ -135,7 +136,7 @@ object AndroidVpn : VpnBackend {
     }
 
     override suspend fun ping(server: Server, url: String): Long = withContext(Dispatchers.IO) {
-        val config = XrayConfigBuilder.buildPing(server) ?: return@withContext -1L
+        val config = XrayConfigBuilder.buildPing(server) ?: return@withContext Probe.UNAVAILABLE
         // Our own probe for GET too: the tunnel's round-trip with setup excluded, like mihomo's unified-delay.
         AndroidHttpProbe.viaXray(config, url)
     }

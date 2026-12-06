@@ -255,10 +255,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
         }
         if (!directProbesBypassTunnel) return@withContext
         val proxies = servers.mapNotNull { it.mihomo }
-        if (!exe.isFile || proxies.isEmpty()) {
-            servers.forEach { onResult(it.id, -1) }
-            return@withContext
-        }
+        if (!exe.isFile || proxies.isEmpty()) return@withContext
         val controller = DesktopXrayBackend.freePort()
         val secret = randomSecret()
         val dir = File(home, "ping").apply { mkdirs() }
@@ -282,10 +279,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
                 if (client.ready()) { ready = true; break }
                 delay(50)
             }
-            if (!ready) {
-                servers.forEach { onResult(it.id, -1) }
-                return@withContext
-            }
+            if (!ready) return@withContext
             measure(client, servers, url, onResult)
         } finally {
             client.close()

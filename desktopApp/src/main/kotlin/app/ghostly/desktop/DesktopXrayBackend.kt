@@ -4,6 +4,7 @@ import app.ghostly.core.JsonX
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.DesktopMode
 import app.ghostly.core.model.Server
+import app.ghostly.core.vpn.Probe
 import app.ghostly.core.vpn.Traffic
 import app.ghostly.core.vpn.VpnBackend
 import app.ghostly.core.vpn.VpnState
@@ -125,12 +126,12 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
             var failure = tr("Ядро не запустилось")
             for (attempt in 1..START_TRIES) {
                 appPort0 = freePort()
-                probePort0 = freePort()
                 osPort = if (settings.desktopMode == DesktopMode.SYSTEM_PROXY) freePort() else 0
+                apiPort = generateSequence { freePort() }.first { it != appPort0 && it != osPort }
+                probePort0 = generateSequence { freePort() }.first { it != appPort0 && it != osPort && it != apiPort }
                 val ingress = if (tun) Ingress.TunSystem(settings.mtu, if (hostOs == HostOs.MACOS) "utun99" else TUN_NAME, proxy, appPort0, probePort0)
                 else Ingress.Proxy(proxy, osPort, appPort0, probePort0)
 
-                apiPort = freePort()
                 val config = withStatsApi(DohResolver.pin(XrayConfigBuilder.build(server, settings, ingress)), apiPort)
                 val started = try {
                     startCore(config)
@@ -308,15 +309,15 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
 
     /** One throwaway Xray per server: SOCKS inbound → that server, then time an HTTP request through it. */
     override suspend fun ping(server: Server, url: String): Long = withContext(Dispatchers.IO) {
-        val base = XrayConfigBuilder.buildPing(server)?.let { DohResolver.pin(it) } ?: return@withContext -1L
-        if (!exe.isFile) return@withContext -1L
+        val base = XrayConfigBuilder.buildPing(server)?.let { DohResolver.pin(it) } ?: return@withContext Probe.UNAVAILABLE
+        if (!exe.isFile) return@withContext Probe.UNAVAILABLE
         val port = freePort()
         val config = JsonObject(
             base + ("inbounds" to JsonArray(listOf(XrayConfigBuilder.pingInbound(port)))),
         )
         val p = startCore(config, discardOutput = true)
         try {
-            if (!waitForPort(port, 4000)) return@withContext -1L
+            if (!waitForPort(port, 4000)) return@withContext Probe.UNAVAILABLE
             measure(port, url)
         } finally {
             p.destroyForcibly()
@@ -368,7 +369,6 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
         val p = startCore(DohResolver.pin(config), discardOutput = true)
         try {
             if (!waitForPort(ports.last(), 5000) { p.isAlive }) {
-                batch.forEach { onResult(it.first.id, -1) }
                 return@withContext
             }
             kotlinx.coroutines.coroutineScope {

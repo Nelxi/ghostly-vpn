@@ -258,10 +258,7 @@ object AndroidMihomo : MihomoCore {
             return@withContext
         }
         val proxies = servers.mapNotNull { it.mihomo }
-        if (proxies.isEmpty()) {
-            servers.forEach { onResult(it.id, -1) }
-            return@withContext
-        }
+        if (proxies.isEmpty()) return@withContext
         pingLock.withLock {
             if (!directProbesBypassTunnel) return@withLock
             val controller = freePort()
@@ -291,7 +288,6 @@ object AndroidMihomo : MihomoCore {
                     delay(100)
                 }
                 if (ready) measure(client, servers, url, onResult, timeoutMs = 6000)
-                else servers.forEach { onResult(it.id, -1) }
             } finally {
                 client.close()
                 runCatching { app.startService(Intent(app, MihomoVpnService::class.java).setAction(MihomoVpnService.ACTION_PING_DONE)) }

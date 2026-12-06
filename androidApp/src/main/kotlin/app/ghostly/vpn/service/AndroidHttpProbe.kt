@@ -35,9 +35,9 @@ object AndroidHttpProbe {
         })
         return try {
             core.startLoop(JsonX.encodeToString(JsonObject.serializer(), config), 0)
-            if (!waitForPort(port, 4000)) -1L else socks(port, url)
+            if (!waitForPort(port, 4000)) Probe.UNAVAILABLE else socks(port, url)
         } catch (_: Exception) {
-            -1L
+            Probe.UNAVAILABLE
         } finally {
             runCatching { core.stopLoop() }
         }

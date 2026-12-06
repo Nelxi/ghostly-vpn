@@ -122,7 +122,7 @@ class GhostlyVpnService : VpnService() {
             tun = fd
 
             val appPort = freePort()
-            val probePort = freePort()
+            val probePort = generateSequence(::freePort).first { it != appPort }
             val ingress = Ingress.TunFd(
                 settings.mtu,
                 proxy = if (settings.localProxy) XrayConfigBuilder.localProxy(settings) else null,

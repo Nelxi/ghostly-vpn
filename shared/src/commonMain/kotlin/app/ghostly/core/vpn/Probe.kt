@@ -12,6 +12,8 @@ import kotlin.concurrent.Volatile
  * connection guard). Set by the controller from [app.ghostly.core.model.AppSettings.pingMethod].
  */
 object Probe {
+    /** The probe could not run, so there is no measurement to display. */
+    const val UNAVAILABLE = Long.MIN_VALUE
     const val DEFAULT_URL = "https://www.gstatic.com/generate_204"
     internal const val FALLBACK_URL = "https://cp.cloudflare.com/generate_204"
 
@@ -25,7 +27,7 @@ object Probe {
     /** Retry the built-in target against an independent host. Custom URLs are used as supplied. */
     suspend fun measure(url: String, request: suspend (String) -> Long?): Long? {
         val ms = request(url)
-        return if (ms != null && ms <= 0 && url == DEFAULT_URL) request(FALLBACK_URL) else ms
+        return if (ms != null && ms != UNAVAILABLE && ms <= 0 && url == DEFAULT_URL) request(FALLBACK_URL) else ms
     }
 
     /** Publish successes immediately and retry only servers whose first measurement failed. */
@@ -39,8 +41,10 @@ object Probe {
             val results = MutableStateFlow<Map<String, Long>>(emptyMap())
             try {
                 request(batch, target) { id, ms ->
-                    results.update { it + (id to ms) }
-                    if (ms > 0) result(id, ms)
+                    if (ms != UNAVAILABLE) {
+                        results.update { it + (id to ms) }
+                        if (ms > 0) result(id, ms)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

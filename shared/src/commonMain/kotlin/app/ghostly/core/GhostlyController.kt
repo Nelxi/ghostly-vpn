@@ -1568,7 +1568,7 @@ class GhostlyController(
             val job = scope.launch(Dispatchers.IO) {
                 runCatching {
                     backend.pingMany(batch, url) { id, ms ->
-                        got.update { m -> m + (id to ms) }
+                        if (ms != Probe.UNAVAILABLE) got.update { m -> m + (id to ms) }
                     }
                 }
             }
