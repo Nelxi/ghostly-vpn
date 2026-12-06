@@ -17,8 +17,7 @@ import javax.net.ssl.SSLSocketFactory
  * number is the round-trip of the tunnel itself instead of 4-6 round-trips of connection setup,
  * which made the old per-request timing high and jumpy.
  *
- * Falls back to the warm-up time (the old, setup-inclusive number) when the connection can't be
- * reused (`Connection: close`, a body of unknown length).
+ * A connection that can't be reused can still be timed after TCP (direct) or TLS (HTTPS) setup (`Connection: close`, a body of unknown length).
  */
 object UnifiedDelay {
     private const val TIMEOUT_MS = 6000
@@ -52,53 +51,57 @@ object UnifiedDelay {
             raw.connect(if (proxy.type() == Proxy.Type.DIRECT) InetSocketAddress(host, port) else InetSocketAddress.createUnresolved(host, port), TIMEOUT_MS)
             val sock: Socket = if (https) {
                 ((SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as SSLSocket)
-                    .also { it.startHandshake() }
+                    .also {
+                        it.sslParameters = it.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                        it.startHandshake()
+                    }
             } else raw
             val out = sock.getOutputStream()
             val inp = sock.getInputStream().buffered()
 
-            val t0 = System.nanoTime()
-            val warm = exchange(out, inp, request, method) ?: return -1
-            val warmMs = (System.nanoTime() - t0) / 1_000_000
-            if (!warm.reusable) return warmMs.coerceAtLeast(1)
+            val expected = Probe.expectedStatus(url)
+            val warm = exchange(out, inp, request, method, expected) ?: return -1
+            val warmMs = if (https || proxy.type() == Proxy.Type.DIRECT) warm.ms else -1
+            if (!warm.reusable) return warmMs
 
             val samples = ArrayList<Long>(Latency.SAMPLES)
             repeat(Latency.SAMPLES) {
-                val t = System.nanoTime()
-                val r = runCatching { exchange(out, inp, request, method) }.getOrNull()
-                if (r != null) samples += ((System.nanoTime() - t) / 1_000_000).coerceAtLeast(1)
-                if (r == null || !r.reusable) return Latency.settle(samples).takeIf { it > 0 } ?: warmMs.coerceAtLeast(1)
+                val r = runCatching { exchange(out, inp, request, method, expected) }.getOrNull()
+                if (r != null) samples += r.ms
+                if (r == null || !r.reusable) return Latency.settle(samples).takeIf { it > 0 } ?: warmMs
             }
             Latency.settle(samples)
         }
     }
 
-    private class Reply(val reusable: Boolean)
+    private class Reply(val ms: Long, val reusable: Boolean)
 
     /** One request/response on an open connection; null when the answer isn't a 2xx/3xx. */
-    private fun exchange(out: OutputStream, inp: InputStream, request: ByteArray, method: String): Reply? {
+    private fun exchange(out: OutputStream, inp: InputStream, request: ByteArray, method: String, expected: Int?): Reply? {
+        val start = System.nanoTime()
         out.write(request)
         out.flush()
         val head = readHead(inp) ?: return null
+        val ms = ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1)
         val lines = head.split("\r\n")
         val code = lines.first().split(' ').getOrNull(1)?.toIntOrNull() ?: return null
-        if (code !in 200..399) return null
+        if (code !in 200..399 || (expected != null && code != expected)) return null
         val headers = lines.drop(1).mapNotNull { l ->
             val i = l.indexOf(':')
             if (i <= 0) null else l.substring(0, i).trim().lowercase() to l.substring(i + 1).trim().lowercase()
         }.toMap()
-        val close = headers["connection"] == "close"
+        if (headers["connection"] == "close") return Reply(ms, false)
         val noBody = method == "HEAD" || code == 204 || code == 304
-        val reusable = when {
-            noBody -> true
-            headers["transfer-encoding"]?.contains("chunked") == true -> skipChunked(inp)
-            headers["content-length"] != null -> {
-                val n = headers["content-length"]!!.toLongOrNull() ?: return Reply(false)
-                n <= MAX_BODY && skip(inp, n)
+        val length = headers["content-length"]?.toLongOrNull()
+        val reusable = runCatching {
+            when {
+                noBody -> true
+                headers["transfer-encoding"]?.contains("chunked") == true -> skipChunked(inp)
+                length != null && length in 0..MAX_BODY.toLong() -> skip(inp, length)
+                else -> false
             }
-            else -> false
-        }
-        return Reply(reusable && !close)
+        }.getOrDefault(false)
+        return Reply(ms, reusable)
     }
 
     private fun readHead(inp: InputStream): String? {

@@ -15,7 +15,11 @@ class UnifiedDelayTest {
      * A tiny HTTP/1.1 server: the first answer on every connection is slow (like a tunnel being set
      * up), the next ones are instant. [reply] builds the response for the n-th request of a connection.
      */
-    private class Server(private val firstDelayMs: Long, private val reply: (Int) -> String) : AutoCloseable {
+    private class Server(
+        private val firstDelayMs: Long,
+        private val bodyDelayMs: Long = 0,
+        private val reply: (Int) -> String,
+    ) : AutoCloseable {
         val socket = ServerSocket(0)
         val connections = AtomicInteger()
         val requests = AtomicInteger()
@@ -33,7 +37,17 @@ class UnifiedDelayTest {
                             while (readRequest(inp)) {
                                 requests.incrementAndGet()
                                 if (n == 0) Thread.sleep(firstDelayMs)
-                                c.getOutputStream().apply { write(reply(n).toByteArray()); flush() }
+                                val response = reply(n)
+                                val endOfHeaders = response.indexOf("\r\n\r\n") + 4
+                                c.getOutputStream().apply {
+                                    write(response.substring(0, endOfHeaders).toByteArray())
+                                    flush()
+                                    if (response.length > endOfHeaders) {
+                                        if (bodyDelayMs > 0) Thread.sleep(bodyDelayMs)
+                                        write(response.substring(endOfHeaders).toByteArray())
+                                        flush()
+                                    }
+                                }
                                 n++
                             }
                         }
@@ -78,10 +92,21 @@ class UnifiedDelayTest {
     }
 
     @Test
-    fun connectionCloseFallsBackToTheFullRequestTime() {
+    fun slowBodyDoesNotInflateTheLatency() {
+        Server(firstDelayMs = 0, bodyDelayMs = 250) {
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+        }.use { srv ->
+            val ms = UnifiedDelay.measure(Proxy.NO_PROXY, srv.url, "GET")
+            assertTrue(ms in 1..200, "the response body should not count, got $ms ms")
+            assertEquals(4, srv.requests.get())
+        }
+    }
+
+    @Test
+    fun directConnectionCloseKeepsTheMeasuredRequestTime() {
         Server(firstDelayMs = 200) { "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n" }.use { srv ->
             val ms = UnifiedDelay.measure(Proxy.NO_PROXY, srv.url, "GET")
-            assertTrue(ms >= 200, "no reuse possible, the setup-inclusive time is all we have: $ms ms")
+            assertTrue(ms >= 200, "no reuse possible, the first HTTP request is the only sample: $ms ms")
         }
     }
 

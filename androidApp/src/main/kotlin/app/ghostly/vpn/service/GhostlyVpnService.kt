@@ -122,10 +122,12 @@ class GhostlyVpnService : VpnService() {
             tun = fd
 
             val appPort = freePort()
+            val probePort = freePort()
             val ingress = Ingress.TunFd(
                 settings.mtu,
                 proxy = if (settings.localProxy) XrayConfigBuilder.localProxy(settings) else null,
                 appPort = appPort,
+                probePort = probePort,
             )
             val config = XrayConfigBuilder.build(request.server, settings, ingress, AndroidVpn.logFile().absolutePath)
             serviceTags = (config["outbounds"] as? kotlinx.serialization.json.JsonArray).orEmpty()
@@ -140,6 +142,7 @@ class GhostlyVpnService : VpnService() {
             AndroidVpn.liveCore = controller
 
             AndroidVpn.appPort = appPort
+            AndroidVpn.probePort = probePort
             AndroidVpn.mutableTraffic.value = Traffic()
             val now = System.currentTimeMillis()
             connectedAt = now
@@ -191,6 +194,7 @@ class GhostlyVpnService : VpnService() {
         networkCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
         networkCallback = null
         AndroidVpn.appPort = null
+        AndroidVpn.probePort = null
         AndroidVpn.liveCore = null
         core?.let { runCatching { it.stopLoop() } }
         core = null

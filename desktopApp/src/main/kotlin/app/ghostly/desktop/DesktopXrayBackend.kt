@@ -62,6 +62,7 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
     private val osPortFile get() = File(platform.dataDir, "run/os-proxy-port")
 
     @Volatile override var appPort: Int? = null
+    @Volatile private var probePort: Int? = null
         private set
     private val log = ArrayDeque<String>()
 
@@ -118,14 +119,16 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
             // the previous session may still be closing, and a port picked a moment ago may be taken —
             // both end the first start with an error that is gone half a second later.
             var appPort0 = 0
+            var probePort0 = 0
             var osPort = 0
             var p: Process? = null
             var failure = tr("Ядро не запустилось")
             for (attempt in 1..START_TRIES) {
                 appPort0 = freePort()
+                probePort0 = freePort()
                 osPort = if (settings.desktopMode == DesktopMode.SYSTEM_PROXY) freePort() else 0
-                val ingress = if (tun) Ingress.TunSystem(settings.mtu, if (hostOs == HostOs.MACOS) "utun99" else TUN_NAME, proxy, appPort0)
-                else Ingress.Proxy(proxy, osPort, appPort0)
+                val ingress = if (tun) Ingress.TunSystem(settings.mtu, if (hostOs == HostOs.MACOS) "utun99" else TUN_NAME, proxy, appPort0, probePort0)
+                else Ingress.Proxy(proxy, osPort, appPort0, probePort0)
 
                 apiPort = freePort()
                 val config = withStatsApi(DohResolver.pin(XrayConfigBuilder.build(server, settings, ingress)), apiPort)
@@ -170,6 +173,7 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
                 proxyEnabled = true
             }
             appPort = appPort0
+            probePort = probePort0
             _state.value = VpnState.Connected(System.currentTimeMillis(), server.id)
             startStats(p)
         }
@@ -204,6 +208,7 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
 
     private fun stopBlocking() {
         appPort = null
+        probePort = null
         statsJob?.cancel()
         statsJob = null
         if (proxyEnabled) {
@@ -324,16 +329,28 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
      */
     override suspend fun pingMany(servers: List<Server>, url: String, onResult: (String, Long) -> Unit) = withContext(Dispatchers.IO) {
         if (!exe.isFile || servers.isEmpty()) return@withContext
-        // Only self-contained outbounds can share a process (no dialerProxy chains between tags).
-        val batch = servers.mapNotNull { s ->
-            val ob = (XrayConfigBuilder.buildPing(s)?.get("outbounds") as? JsonArray)?.firstOrNull() as? JsonObject
-            if (ob == null || ob.toString().contains("dialerProxy")) null else s to ob
+        val batch = mutableListOf<Pair<Server, JsonObject>>()
+        val standalone = mutableListOf<Server>()
+        for (server in servers) {
+            val config = XrayConfigBuilder.buildPing(server) ?: continue
+            val outbounds = config["outbounds"] as? JsonArray
+            val outbound = outbounds?.singleOrNull() as? JsonObject
+            if (outbound == null || config["dns"] != null || outbound.toString().contains("dialerProxy")) {
+                standalone += server
+            } else {
+                batch += server to outbound
+            }
         }
-        val rest = servers.filter { s -> batch.none { it.first.id == s.id } }
-        if (rest.isNotEmpty()) super.pingMany(rest, url, onResult)
+        if (standalone.isNotEmpty()) super.pingMany(standalone, url, onResult)
         if (batch.isEmpty()) return@withContext
 
-        val ports = batch.map { freePort() }
+        val sockets = mutableListOf<ServerSocket>()
+        val ports = try {
+            repeat(batch.size) { sockets += ServerSocket(0) }
+            sockets.map { it.localPort }
+        } finally {
+            sockets.forEach { it.close() }
+        }
         val config = buildJsonObject {
             putJsonObject("log") { put("loglevel", "none") }
             put("inbounds", JsonArray(batch.indices.map { i -> XrayConfigBuilder.pingInbound(ports[i], "in$i") }))
@@ -376,7 +393,13 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
 
     @Volatile private var tunMode = false
 
-    override val directProbesBypassTunnel: Boolean get() = !tunMode
+    override val directProbesBypassTunnel: Boolean get() = !tunMode || state.value is VpnState.Idle || state.value is VpnState.Failed
+
+    override suspend fun pingRunning(server: Server, url: String): Long = withContext(Dispatchers.IO) {
+        val session = state.value as? VpnState.Connected
+        val port = probePort
+        if (session?.serverId != server.id || port == null) -1L else measure(port, url)
+    }
 
     override suspend fun healthCheck(url: String): Long = withContext(Dispatchers.IO) {
         val port = appPort ?: return@withContext -1L

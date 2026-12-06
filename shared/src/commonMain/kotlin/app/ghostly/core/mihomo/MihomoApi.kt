@@ -119,8 +119,16 @@ class MihomoApi(val port: Int, private val secret: String) {
     }.getOrDefault(emptyMap())
 
     /** One proxy's delay through the core, ms; negative on failure. */
-    suspend fun delay(name: String, url: String, timeoutMs: Int = 5000): Long = runCatching {
-        val r = client.get { endpoint("proxies", name, "delay", query = mapOf("url" to url, "timeout" to "$timeoutMs")) }
+    suspend fun delay(name: String, url: String, timeoutMs: Int = 5000): Long =
+        requestDelay("proxies", name, "delay", url = url, timeoutMs = timeoutMs)
+
+    suspend fun providerDelay(provider: String, name: String, url: String, timeoutMs: Int = 5000): Long =
+        requestDelay("providers", "proxies", provider, name, "healthcheck", url = url, timeoutMs = timeoutMs)
+
+    private suspend fun requestDelay(vararg path: String, url: String, timeoutMs: Int): Long = runCatching {
+        val query = mutableMapOf("url" to url, "timeout" to "$timeoutMs")
+        app.ghostly.core.vpn.Probe.expectedStatus(url)?.let { query["expected"] = it.toString() }
+        val r = client.get { endpoint(*path, query = query) }
         if (!r.status.isSuccess()) return@runCatching -1L
         JsonX.parseToJsonElement(r.bodyAsText()).jsonObject["delay"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 } ?: -1L
     }.getOrDefault(-1L)

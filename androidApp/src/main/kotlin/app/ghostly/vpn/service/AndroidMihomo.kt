@@ -60,7 +60,7 @@ object AndroidMihomo : MihomoCore {
         private set
 
     /** What the next "connected" broadcast belongs to. */
-    private class Pending(val serverId: String, val controller: Int, val secret: String, val appPort: Int, val picks: List<MihomoPick>)
+    private class Pending(val serverId: String, val profileId: String?, val controller: Int, val secret: String, val appPort: Int, val picks: List<MihomoPick>)
     @Volatile private var pending: Pending? = null
     private var trafficJob: Job? = null
     @Volatile private var version: String? = null
@@ -111,7 +111,7 @@ object AndroidMihomo : MihomoCore {
             plan.links?.let { File(dir, "providers").apply { mkdirs() }.resolve(MihomoConfigBuilder.LINKS_FILE).writeText(it) }
             File(dir, "config.yaml").writeText(JsonX.encodeToString(JsonObject.serializer(), plan.config))
             copyGeoData()
-            pending = Pending(server.id, controller, secret, appPort0, plan.picks)
+            pending = Pending(server.id, profile?.id, controller, secret, appPort0, plan.picks)
 
             val intent = Intent(app, MihomoVpnService::class.java)
                 .setAction(MihomoVpnService.ACTION_START)
@@ -236,6 +236,9 @@ object AndroidMihomo : MihomoCore {
         AndroidHttpProbe.socks(port, url)
     }
 
+    override val directProbesBypassTunnel: Boolean
+        get() = state.value is VpnState.Idle || state.value is VpnState.Failed
+
     override suspend fun ping(server: Server, url: String): Long = -1
 
     private val pingLock = kotlinx.coroutines.sync.Mutex()
@@ -249,8 +252,9 @@ object AndroidMihomo : MihomoCore {
      * same way desktop runs a throwaway mihomo — so pings work before connecting, not only after.
      */
     override suspend fun pingProfile(servers: List<Server>, profile: Profile, url: String, onResult: (String, Long) -> Unit): Unit = withContext(Dispatchers.IO) {
-        api?.let { client ->
-            measure(client, servers, url, onResult)
+        if (!directProbesBypassTunnel) {
+            val client = api
+            if (client != null && pending?.profileId == profile.id) measure(client, servers, url, onResult)
             return@withContext
         }
         val proxies = servers.mapNotNull { it.mihomo }
@@ -259,11 +263,13 @@ object AndroidMihomo : MihomoCore {
             return@withContext
         }
         pingLock.withLock {
+            if (!directProbesBypassTunnel) return@withLock
             val controller = freePort()
             val secret = randomSecret()
             val dir = pingDir(app).apply { mkdirs() }
             val cfg = kotlinx.serialization.json.buildJsonObject {
                 put("log-level", kotlinx.serialization.json.JsonPrimitive("silent"))
+                put("unified-delay", kotlinx.serialization.json.JsonPrimitive(true))
                 put("proxies", kotlinx.serialization.json.JsonArray(proxies))
                 put("rules", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("MATCH,DIRECT"))))
             }

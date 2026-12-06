@@ -43,6 +43,7 @@ object AndroidVpn : VpnBackend {
 
     /** Loopback SOCKS into the running core, for our own requests (subscriptions, pings). */
     @Volatile override var appPort: Int? = null
+    @Volatile internal var probePort: Int? = null
         internal set
 
     /** Xray's log of the current/last run (the core writes it; our own lines are marked [app]). */
@@ -141,6 +142,12 @@ object AndroidVpn : VpnBackend {
 
     /** The running core, set by the service while connected. */
     @Volatile internal var liveCore: libv2ray.CoreController? = null
+
+    override suspend fun pingRunning(server: Server, url: String): Long = withContext(Dispatchers.IO) {
+        val session = state.value as? VpnState.Connected
+        val port = probePort
+        if (session?.serverId != server.id || port == null) -1L else AndroidHttpProbe.socks(port, url)
+    }
 
     override suspend fun healthCheck(url: String): Long = withContext(Dispatchers.IO) {
         appPort?.let { return@withContext AndroidHttpProbe.socks(it, url) }
