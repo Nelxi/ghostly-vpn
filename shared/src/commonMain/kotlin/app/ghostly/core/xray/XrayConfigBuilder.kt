@@ -39,18 +39,19 @@ sealed interface Ingress {
      * tunnel when the direct route is blocked, guarded by [app.ghostly.core.vpn.LoopbackAuth]. 0 = none.
      */
     val appPort: Int
+    val probePort: Int
 
     /** Android/iOS: the OS hands a TUN fd to the core (env `xray.tun.fd`). */
-    data class TunFd(val mtu: Int, override val proxy: LocalProxy? = null, override val appPort: Int = 0) : Ingress
+    data class TunFd(val mtu: Int, override val proxy: LocalProxy? = null, override val appPort: Int = 0, override val probePort: Int = 0) : Ingress
 
     /** Desktop TUN: the core creates the adapter itself and installs routes (needs admin/root). */
-    data class TunSystem(val mtu: Int, val name: String, override val proxy: LocalProxy? = null, override val appPort: Int = 0) : Ingress
+    data class TunSystem(val mtu: Int, val name: String, override val proxy: LocalProxy? = null, override val appPort: Int = 0, override val probePort: Int = 0) : Ingress
 
     /**
      * Desktop "system proxy": [proxy] is what the user sees; [osHttpPort] is a hidden loopback HTTP
      * port without auth that the OS proxy setting points at (Windows/macOS can't send proxy auth).
      */
-    data class Proxy(override val proxy: LocalProxy, val osHttpPort: Int, override val appPort: Int = 0) : Ingress
+    data class Proxy(override val proxy: LocalProxy, val osHttpPort: Int, override val appPort: Int = 0, override val probePort: Int = 0) : Ingress
 }
 
 /**
@@ -63,6 +64,7 @@ sealed interface Ingress {
 object XrayConfigBuilder {
 
     const val PROXY = "proxy"
+    private const val PROBE_IN = "probe-in"
     /** Outbounds that reach a remote server; freedom/blackhole/dns ones can't be measured. */
     private val PING_PROTOCOLS = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "wireguard")
     const val DIRECT = "direct"
@@ -99,7 +101,15 @@ object XrayConfigBuilder {
         outbounds = applyFastOpen(outbounds, settings)
         cfg["outbounds"] = JsonArray(outbounds)
 
-        cfg["routing"] = routing(cfg["routing"] as? JsonObject, settings, fromProvider = server.config != null, extras = extras)
+        val routes = routing(cfg["routing"] as? JsonObject, settings, fromProvider = server.config != null, extras = extras)
+        val probeRoute = if (ingress.probePort > 0) probeRule(server, routes, outbounds) else null
+        if (probeRoute != null) {
+            val probeInbound = pingInbound(ingress.probePort, PROBE_IN)
+            cfg["inbounds"] = JsonArray((cfg["inbounds"] as JsonArray) + probeInbound)
+            cfg["routing"] = JsonObject(routes + ("rules" to JsonArray(listOf(probeRoute) + (routes["rules"] as JsonArray))))
+        } else {
+            cfg["routing"] = routes
+        }
         cfg["dns"] = dns(cfg["dns"] as? JsonObject, settings)
 
         cfg["stats"] = JsonObject(emptyMap())
@@ -117,14 +127,12 @@ object XrayConfigBuilder {
      * first outbound when there is no routing), plus whatever it chains through (dialerProxy).
      */
     fun buildPing(server: Server): JsonObject? {
+        if (isBalanced(server)) return null
         val outbounds: List<JsonObject> = when {
             server.outbound != null -> listOf(server.outbound)
             server.config != null -> {
-                // A balancer config is measured through its main proxy — an estimate, but better than "нет".
                 val all = (server.config["outbounds"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-                val main = all.firstOrNull { tag(it) == PROXY }
-                    ?: all.firstOrNull { it["protocol"]?.jsonPrimitive?.contentOrNull in PING_PROTOCOLS }
-                    ?: all.firstOrNull() ?: return null
+                val main = pingOutbound(all) ?: return null
                 listOf(main) + all.filter { it !== main }
             }
             else -> return null
@@ -137,6 +145,44 @@ object XrayConfigBuilder {
             putJsonObject("log") { put("loglevel", "none") }
             if (hosts != null) putJsonObject("dns") { put("hosts", hosts) }
             put("outbounds", JsonArray(outbounds.map { stripMeta(it) }))
+        }
+    }
+
+    private fun isBalanced(server: Server): Boolean = server.isAuto ||
+        ((server.config?.get("routing") as? JsonObject)?.get("balancers") as? JsonArray)?.isNotEmpty() == true
+
+    private fun pingOutbound(outbounds: List<JsonObject>): JsonObject? {
+        val proxies = outbounds.filter { it["protocol"]?.jsonPrimitive?.contentOrNull in PING_PROTOCOLS }
+        return proxies.firstOrNull { tag(it) == PROXY } ?: proxies.singleOrNull()
+    }
+
+    private fun probeRule(server: Server, routes: JsonObject, outbounds: List<JsonObject>): JsonObject? {
+        val routingKey: String
+        val target: String
+        if (isBalanced(server)) {
+            routingKey = "balancerTag"
+            val original = server.config?.get("routing") as? JsonObject
+            val rules = (original?.get("rules") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            target = rules.lastOrNull { it.keys.all { key -> key in setOf("type", "network", "balancerTag") } }
+                ?.get(routingKey)?.jsonPrimitive?.contentOrNull ?: return null
+            val balancers = (routes["balancers"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            val balancer = balancers.firstOrNull { tag(it) == target } ?: return null
+            val selectors = (balancer["selector"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+            val fallback = balancer["fallbackTag"]?.jsonPrimitive?.contentOrNull
+            val members = outbounds.filter { outbound ->
+                val name = tag(outbound) ?: return@filter false
+                name == fallback || selectors.any { name.startsWith(it) }
+            }
+            if (selectors.isEmpty() || members.isEmpty() ||
+                members.any { it["protocol"]?.jsonPrimitive?.contentOrNull !in PING_PROTOCOLS }) return null
+        } else {
+            routingKey = "outboundTag"
+            target = pingOutbound(outbounds.filterNot { tag(it)?.startsWith("xp-") == true })?.let(::tag) ?: return null
+        }
+        return buildJsonObject {
+            put("type", "field")
+            putJsonArray("inboundTag") { add(JsonPrimitive(PROBE_IN)) }
+            put(routingKey, target)
         }
     }
 
@@ -244,6 +290,7 @@ object XrayConfigBuilder {
         val taken = buildSet {
             ingress.proxy?.let { add(it.socksPort); add(it.httpPort) }
             if (ingress.appPort > 0) add(ingress.appPort)
+            if (ingress.probePort > 0) add(ingress.probePort)
             if (ingress is Ingress.Proxy && ingress.osHttpPort > 0) add(ingress.osHttpPort)
         }.toMutableSet()
         return settings.extraProxies.filter { it.ready && taken.add(it.port) }

@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /** The platform's mihomo runner. Like [VpnBackend.connect], but it needs the whole profile (groups, other servers). */
 interface MihomoCore : VpnBackend {
@@ -95,17 +97,40 @@ class DualCoreBackend(
 
     /** Link and Xray servers are measured by Xray (fast, batched); Clash-profile proxies by mihomo. */
     override suspend fun pingMany(servers: List<Server>, url: String, onResult: (serverId: String, ms: Long) -> Unit) {
-        val (clash, rest) = servers.partition { it.mihomo != null }
+        val running = active.value
+        val session = running.state.value as? VpnState.Connected
+        val runningProfile = session?.let { profileOf(it.serverId) }
+        val native = servers.filter { it.mihomo != null || (running === mihomo && session != null && it.link != null) }
+        val rest = servers - native.toSet()
         kotlinx.coroutines.coroutineScope {
-            if (rest.isNotEmpty()) launch { xray.pingMany(rest, url, onResult) }
-            clash.groupBy { profileOf(it.id) }.forEach { (profile, list) ->
+            if (rest.isNotEmpty() && directProbesBypassTunnel) launch { xray.pingMany(rest, url, onResult) }
+            native.groupBy { profileOf(it.id) }.forEach { (profile, list) ->
+                if (profile == null) return@forEach
                 launch {
-                    if (profile == null) list.forEach { onResult(it.id, -1) }
-                    else mihomo.pingProfile(list, profile, url, onResult)
+                    if (profile.mihomo != null) {
+                        mihomo.pingProfile(list, profile, url, onResult)
+                    } else if (profile.id == runningProfile?.id) {
+                        val client = mihomo.api ?: return@launch
+                        val provider = MihomoConfigBuilder.LINKS_PROVIDER
+                        val names = client.providerProxies(provider)
+                        val links = MihomoConfigBuilder.orderedLinks(runningProfile.servers)
+                        if (links.size != names.size) return@launch
+                        val occurrences = names.groupingBy { it }.eachCount()
+                        val namesById = links.zip(names).filter { (server, name) ->
+                            server.name == name && occurrences[name] == 1
+                        }.associate { (server, name) -> server.id to name }
+                        val gate = Semaphore(8)
+                        list.forEach probe@{ server ->
+                            val name = namesById[server.id] ?: return@probe
+                            launch { gate.withPermit { onResult(server.id, client.providerDelay(provider, name, url)) } }
+                        }
+                    }
                 }
             }
         }
     }
+
+    override suspend fun pingRunning(server: Server, url: String): Long? = active.value.pingRunning(server, url)
 
     override suspend fun healthCheck(url: String): Long = active.value.healthCheck(url)
 

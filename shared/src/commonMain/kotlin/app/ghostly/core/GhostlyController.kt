@@ -5,6 +5,7 @@ import app.ghostly.core.link.decodeBase64Lenient
 import app.ghostly.core.link.percentDecode
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.Ping
+import app.ghostly.core.model.PingMethod
 import app.ghostly.core.model.Profile
 import app.ghostly.core.model.Server
 import app.ghostly.core.store.FileStore
@@ -14,9 +15,11 @@ import app.ghostly.core.vpn.NetMode
 import app.ghostly.core.vpn.NetProbe
 import app.ghostly.core.vpn.NetType
 import app.ghostly.core.vpn.PlatformInfo
+import app.ghostly.core.vpn.Probe
 import app.ghostly.core.vpn.VpnBackend
 import app.ghostly.core.vpn.VpnState
 import app.ghostly.core.vpn.tunnelSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -53,6 +56,7 @@ private data class UiState(
     val mihomoPicks: Map<String, Map<String, String>> = emptyMap(),
     /** The last hand-over of an update to the installer: bounds what the background updater does by itself. */
     val updateTry: app.ghostly.core.update.InstallTry? = null,
+    val pingCacheVersion: Int = 0,
 )
 
 class GhostlyController(
@@ -87,7 +91,7 @@ class GhostlyController(
     private val _favorites = MutableStateFlow(_ui.value.favorites)
     val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
 
-    private val _pings = MutableStateFlow(_ui.value.pings)
+    private val _pings = MutableStateFlow(_ui.value.pings.takeIf { _ui.value.pingCacheVersion == PING_CACHE_VERSION }.orEmpty())
     val pings: StateFlow<Map<String, Ping>> = _pings.asStateFlow()
 
     private val _mihomoPicks = MutableStateFlow(_ui.value.mihomoPicks)
@@ -337,6 +341,7 @@ class GhostlyController(
                         retryAttempts = 0
                         releaseKillSwitch()
                         startGuard()
+                        server(s.serverId)?.let { pingServers(listOf(it)) }
                         // Fresh traffic numbers right after connecting (and through the tunnel if direct is blocked).
                         if (_settings.value.autoUpdateSubs) launch(Dispatchers.IO) { kotlinx.coroutines.delay(3_000); refreshAll() }
                     }
@@ -964,39 +969,57 @@ class GhostlyController(
         job.invokeOnCompletion { _groupsPinging.update { it - key } }
     }
 
-    /**
-     * The real round-trip through the core, batched by the backend. The previous number stays on
-     * screen while a server is re-pinged (a spinner marks it); a bare TCP handshake is no longer shown
-     * in its place first — that made every ping jump from ~40 ms to the real value a second later.
-     */
     private fun pingServers(servers: List<Server>): kotlinx.coroutines.Job? {
         val targets = servers.filter { it.canPing && it.id !in _pinging.value }
         if (targets.isEmpty()) return null
-        _pinging.update { it + targets.map { s -> s.id } }
-        val method = _settings.value.let { it.pingMethodOf(it.core) }
-        // White-list entries live behind a CDN. Pinging them through the proxy is slow and
-        // sometimes fails on Wi-Fi (the CDN answers the probe differently from the tunnel paths), which
-        // then made the whole LTE group look dead. A direct TCP handshake to the CDN edge is the honest
-        // reachability check for them: stable on Wi-Fi and mobile, and it never runs BlockCheck (see
-        // BlockCheck.target — a white list must not be labelled DPI).
+        val ids = targets.map { it.id }.toSet()
+        _pinging.update { it + ids }
+        val settings = _settings.value
+        val method = settings.pingMethodOf(settings.core)
+        val url = settings.pingUrlOf(settings.core)
+        val session = backend.state.value
+        val previous = _pings.value
+        fun publish(id: String, ms: Long?) {
+            val current = _settings.value
+            if (ms == null || backend.state.value != session ||
+                current.core != settings.core || current.pingMethodOf(current.core) != method ||
+                current.pingUrlOf(current.core) != url) {
+                // A concurrent measurement may have already published a fresh result.
+                _pings.update { if (it[id] == previous[id]) it - id else it }
+            } else {
+                pinged(id, ms, method)
+            }
+        }
         return scope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.coroutineScope {
-                val (whiteLists, regular) = targets.partition { it.isWhitelist }
-                if (whiteLists.isNotEmpty()) {
-                    launch { pingDirect(whiteLists, app.ghostly.core.model.PingMethod.TCP) }
-                }
-                if (regular.isNotEmpty()) {
-                    if (method == app.ghostly.core.model.PingMethod.TCP || method == app.ghostly.core.model.PingMethod.ICMP) {
-                        launch { pingDirect(regular, method) }
-                    } else {
-                        runCatching {
-                            backend.pingMany(regular, _settings.value.let { it.pingUrlOf(it.core) }) { id, ms -> pinged(id, ms) }
+            try {
+                when (method) {
+                    PingMethod.TCP, PingMethod.ICMP -> {
+                        if (backend.directProbesBypassTunnel) pingDirect(targets, method, ::publish)
+                        else targets.forEach { publish(it.id, null) }
+                    }
+                    else -> kotlinx.coroutines.coroutineScope {
+                        val connected = session as? VpnState.Connected
+                        val active = targets.firstOrNull { it.id == connected?.serverId && it.id == _selected.value }
+                        val independent = targets.filterNot { it == active }
+                        if (active != null) launch {
+                            val ms = Probe.measure(url) { target -> backend.pingRunning(active, target) }
+                            if (ms != null) publish(active.id, ms.takeIf { it > 0 })
+                            else Probe.measureServers(listOf(active), url, backend::pingMany) { id, delay ->
+                                publish(id, delay?.takeIf { it > 0 })
+                            }
+                        }
+                        if (independent.isNotEmpty()) launch {
+                            val canTestDirectly = backend.directProbesBypassTunnel
+                            Probe.measureServers(independent, url, backend::pingMany) { id, ms ->
+                                publish(id, ms?.takeIf { it > 0 || canTestDirectly })
+                            }
                         }
                     }
                 }
+            } finally {
+                _pinging.update { it - ids }
+                saveUi()
             }
-            _pinging.update { it - targets.map { s -> s.id }.toSet() }
-            saveUi()
         }
     }
 
@@ -1007,10 +1030,11 @@ class GhostlyController(
      * its IP blocked, is TLS cut by SNI, or does the TSPU freeze it after ~16 KB — shown instead of «нет».
      * Skipped while connected through the tunnel on platforms where the app's sockets would go into it.
      */
-    private fun pinged(id: String, ms: Long) {
-        _pings.update { it + (id to Ping(app.ghostly.core.vpn.Latency.shown(it[id], ms, now()), now())) }
+    private fun pinged(id: String, ms: Long, method: PingMethod) {
+        val result = Ping(ms, now())
+        _pings.update { it + (id to result) }
         _pinging.update { it - id }
-        server(id)?.let { s -> report("ping", s, ms, method = if (s.isWhitelist) "TCP" else _settings.value.let { it.pingMethodOf(it.core) }.name) }
+        server(id)?.let { s -> report("ping", s, ms, method = method.name) }
         if (ms > 0 || !_settings.value.blockCheck) return
         val target = server(id)?.let { app.ghostly.core.vpn.BlockCheck.target(it) } ?: return
         if (backend.state.value is VpnState.Connected && !backend.directProbesBypassTunnel) return
@@ -1021,43 +1045,30 @@ class GhostlyController(
             try {
                 val verdict = platform.blockCheck(target) ?: return@launch
                 report("block", server(id), 0, block = verdict.name)
-                _pings.update { m -> m[id]?.takeIf { !it.ok }?.let { m + (id to it.copy(block = verdict)) } ?: m }
+                _pings.update { m -> if (m[id] == result) m + (id to result.copy(block = verdict)) else m }
             } finally {
                 blockChecking.update { it - id }
             }
         }
     }
 
-    /**
-     * TCP / ICMP methods: the result of the direct probe is final. Servers that can't be probed that
-     * way (UDP-only protocols for TCP, no host) fall back to the real ping through the core.
-     */
-    private suspend fun pingDirect(targets: List<Server>, method: app.ghostly.core.model.PingMethod) {
+    private suspend fun pingDirect(targets: List<Server>, method: PingMethod, publish: (String, Long?) -> Unit) {
         val udp = setOf("hysteria", "tuic", "wireguard", "hysteria2")
-        val (direct, viaCore) = targets.partition { s ->
-            // A ".invalid" name lives only in the config's dns.hosts: only the core can dial it.
-            s.host != null && !s.host.endsWith(".invalid") &&
-                (method == app.ghostly.core.model.PingMethod.ICMP || (s.port > 0 && s.protocol !in udp))
-        }
         val gate = Semaphore(24)
         kotlinx.coroutines.coroutineScope {
-            direct.forEach { s ->
+            targets.forEach { server ->
                 launch {
-                    val ms = gate.withPermit {
-                        if (method == app.ghostly.core.model.PingMethod.ICMP) platform.icmpPing(s.host!!, 2500)
-                        else platform.tcpPing(s.host!!, s.port, 2500)
+                    val host = server.host
+                    val ms = when {
+                        host == null || host.endsWith(".invalid") -> null
+                        method == PingMethod.ICMP -> gate.withPermit { platform.icmpPing(host, 2500) }
+                        server.port > 0 && server.protocol !in udp -> gate.withPermit { platform.tcpPing(host, server.port, 2500) }
+                        else -> null
                     }
-                    pinged(s.id, ms)
-                }
-            }
-            if (viaCore.isNotEmpty()) launch {
-                runCatching {
-                    backend.pingMany(viaCore, _settings.value.let { it.pingUrlOf(it.core) }) { id, ms -> pinged(id, ms) }
+                    publish(server.id, ms)
                 }
             }
         }
-        _pinging.update { it - targets.map { s -> s.id }.toSet() }
-        saveUi()
     }
 
     // ------------------------------------------------------------------ connection
@@ -1274,12 +1285,17 @@ class GhostlyController(
                     val net = platform.networkType()
                     val netChanged = lastNet != null && net != lastNet
                     lastNet = net
-                    val ms = runCatching { backend.healthCheck(s.pingUrlOf(s.core)) }.getOrDefault(-1L)
+                    val ms = try {
+                        Probe.measure(s.pingUrlOf(s.core), backend::healthCheck) ?: -1L
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        -1L
+                    }
                     report("health", cur, ms)
                     if (ms > 0) {
                         fails = 0
                         offlineSaid = false
-                        _pings.update { it + (cur.id to Ping(app.ghostly.core.vpn.Latency.shown(it[cur.id], ms, now()), now())) }
                     } else if (!cur.isAuto) {
                         fails++
                     }
@@ -1534,7 +1550,7 @@ class GhostlyController(
      * The server to move to from [cur] inside [pool]: candidates in [app.ghostly.core.vpn.Failover.rank] order,
      * measured now through the core a few at a time (other countries and addresses first, so a blocked
      * address isn't walked entry by entry); the fastest that answers in the first batch where anything
-     * does. The results land in the ping list too, so the screen shows what the choice was made on.
+     * does. These probes are for failover, independent of the measurement selected for the list.
      */
     private suspend fun pickReplacement(cur: Server, pool: List<Server>): Pick {
         val candidates = pool.filter { it.canPing && it.name != cur.name }
@@ -1547,15 +1563,12 @@ class GhostlyController(
         val batches = ranked.groupBy { it.autoPriority }.values.flatMap { it.chunked(app.ghostly.core.vpn.Failover.BATCH) }
         for (batch in batches) {
             val got = MutableStateFlow<Map<String, Long>>(emptyMap())
-            val ids = batch.map { it.id }
-            _pinging.update { it + ids }
             // Not a child: a probe blocked in a socket can't be cut short, and waiting for it is what the
-            // grace below avoids. Late results still land in the ping list.
+            // grace below avoids.
             val job = scope.launch(Dispatchers.IO) {
                 runCatching {
                     backend.pingMany(batch, url) { id, ms ->
-                        got.update { m -> m + (id to ms) }
-                        pinged(id, ms)
+                        if (ms != Probe.UNAVAILABLE) got.update { m -> m + (id to ms) }
                     }
                 }
             }
@@ -1567,7 +1580,6 @@ class GhostlyController(
                 kotlinx.coroutines.delay(100)
             }
             job.cancel()
-            _pinging.update { it - ids.toSet() }
             val results = got.value
             if (results.isNotEmpty()) measured = true
             val ok = results.filterValues { it > 0 }
@@ -1721,7 +1733,7 @@ class GhostlyController(
 
     private fun saveUi() = store.save(
         STATE, UiState.serializer(),
-        UiState(_selected.value, _favorites.value, _pings.value, _onboarded.value, dismissedUpdate, _mihomoPicks.value, updateTry),
+        UiState(_selected.value, _favorites.value, _pings.value, _onboarded.value, dismissedUpdate, _mihomoPicks.value, updateTry, pingCacheVersion = PING_CACHE_VERSION),
     )
 
     private fun randomUser(): String = "ghostly_" + secureToken("abcdefghijkmnpqrstuvwxyz23456789", 6)
@@ -1818,6 +1830,7 @@ class GhostlyController(
     private fun newId() = "p" + now().toString(36) + Random.nextInt(1 shl 16).toString(36)
 
     companion object {
+        private const val PING_CACHE_VERSION = 1
         private const val PROFILES = "profiles.json"
         private const val SETTINGS = "settings.json"
         private const val STATE = "state.json"

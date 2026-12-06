@@ -61,6 +61,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
     @Volatile private var tunMode = false
     private val osPortFile get() = File(platform.dataDir, "run/os-proxy-port")
 
+    @Volatile private var runningProfileId: String? = null
     @Volatile override var api: MihomoApi? = null
         private set
     @Volatile override var appPort: Int? = null
@@ -156,6 +157,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
             }
             api = client
             appPort = appPort0
+            runningProfileId = profile?.id
             _state.value = VpnState.Connected(System.currentTimeMillis(), server.id)
             watch(p, client)
         }
@@ -170,6 +172,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
     }
 
     private fun stopBlocking() {
+        runningProfileId = null
         appPort = null
         watchJob?.cancel()
         watchJob = null
@@ -231,7 +234,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
         exec(exe.absolutePath, "-v").lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
     }.getOrNull()?.also { coreVersionCache = it } ?: tr("Mihomo (не найдено)")
 
-    override val directProbesBypassTunnel: Boolean get() = !tunMode
+    override val directProbesBypassTunnel: Boolean get() = !tunMode || state.value is VpnState.Idle || state.value is VpnState.Failed
 
     override suspend fun healthCheck(url: String): Long = withContext(Dispatchers.IO) {
         val port = appPort ?: return@withContext -1L
@@ -245,16 +248,20 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
      * controller's delay test per proxy (mihomo measures through each proxy itself).
      */
     override suspend fun pingProfile(servers: List<Server>, profile: Profile, url: String, onResult: (String, Long) -> Unit): Unit = withContext(Dispatchers.IO) {
-        val proxies = servers.mapNotNull { it.mihomo }
-        if (!exe.isFile || proxies.isEmpty()) {
-            servers.forEach { onResult(it.id, -1) }
+        val running = api?.takeIf { runningProfileId == profile.id && state.value is VpnState.Connected }
+        if (running != null) {
+            measure(running, servers, url, onResult)
             return@withContext
         }
+        if (!directProbesBypassTunnel) return@withContext
+        val proxies = servers.mapNotNull { it.mihomo }
+        if (!exe.isFile || proxies.isEmpty()) return@withContext
         val controller = DesktopXrayBackend.freePort()
         val secret = randomSecret()
         val dir = File(home, "ping").apply { mkdirs() }
         val cfg = buildJsonObject {
             put("log-level", "silent")
+            put("unified-delay", true)
             put("external-controller", "127.0.0.1:$controller")
             put("secret", secret)
             put("proxies", JsonArray(proxies))
@@ -272,21 +279,21 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
                 if (client.ready()) { ready = true; break }
                 delay(50)
             }
-            if (!ready) {
-                servers.forEach { onResult(it.id, -1) }
-                return@withContext
-            }
-            val gate = Semaphore(12)
-            kotlinx.coroutines.coroutineScope {
-                servers.forEach { s ->
-                    launch { gate.withPermit { onResult(s.id, client.delay(s.name, url, 6000)) } }
-                }
-            }
+            if (!ready) return@withContext
+            measure(client, servers, url, onResult)
         } finally {
             client.close()
             p.destroyForcibly()
         }
     }
+
+    private suspend fun measure(client: MihomoApi, servers: List<Server>, url: String, onResult: (String, Long) -> Unit) =
+        kotlinx.coroutines.coroutineScope {
+            val gate = Semaphore(12)
+            servers.forEach { server ->
+                launch { gate.withPermit { onResult(server.id, client.delay(server.name, url, 6000)) } }
+            }
+        }
 
     val recentLog: List<String> get() = synchronized(log) { log.toList() }
 

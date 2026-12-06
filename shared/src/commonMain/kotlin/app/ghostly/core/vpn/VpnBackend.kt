@@ -66,6 +66,9 @@ interface VpnBackend {
         }
     }
 
+    /** Delay through the running proxy for this server, or null if the backend cannot isolate it. */
+    suspend fun pingRunning(server: Server, url: String): Long? = null
+
     /** Round-trip through the RUNNING tunnel, ms; negative when traffic doesn't pass. */
     suspend fun healthCheck(url: String): Long = -1
 

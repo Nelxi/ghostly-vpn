@@ -127,10 +127,10 @@ class ParserTest {
     @Test
     fun xrayJsonSubscriptionKeepsProviderRouting() {
         val cfg = """
-            [{"remarks":"Auto","outbounds":[{"tag":"a","protocol":"vless","settings":{"vnext":[{"address":"h","port":1,"users":[{"id":"x"}]}]}},
-              {"tag":"b","protocol":"hysteria","settings":{"version":2,"address":"h","port":443}},{"tag":"direct","protocol":"freedom"}],
+            [{"remarks":"Auto","outbounds":[{"tag":"proxy-a","protocol":"vless","settings":{"vnext":[{"address":"h","port":1,"users":[{"id":"x"}]}]}},
+              {"tag":"proxy-b","protocol":"hysteria","settings":{"version":2,"address":"h","port":443}},{"tag":"direct","protocol":"freedom"}],
               "routing":{"rules":[{"type":"field","ip":["geoip:ru"],"outboundTag":"direct"},{"type":"field","port":"53","outboundTag":"dns-out"},
-              {"type":"field","network":"tcp,udp","balancerTag":"bal"}],"balancers":[{"tag":"bal","selector":["a","b"]}]}},
+              {"type":"field","network":"tcp,udp","balancerTag":"bal"}],"balancers":[{"tag":"bal","selector":["proxy-a","proxy-b"]}]}},
              {"meta":{"serverDescription":"Single"},"outbounds":[{"tag":"proxy","protocol":"vless","streamSettings":{"network":"grpc","security":"reality"},
               "settings":{"vnext":[{"address":"srv","port":10443,"users":[{"id":"x"}]}]}}]}]
         """.trimIndent()
@@ -151,17 +151,13 @@ class ParserTest {
 
         val global = XrayConfigBuilder.build(parsed.servers[0], AppSettings(routingMode = RoutingMode.GLOBAL), Ingress.TunFd(1500))
         assertTrue(global["routing"]!!.jsonObject["rules"]!!.jsonArray.none { it.toString().contains("geoip:ru") })
-        // A balancer is pinged through its first real proxy, even when "direct" is listed first.
-        assertTrue(parsed.servers[0].canPing)
-        val directFirst = SubscriptionParser.serverFromConfig(
-            JsonX.parseToJsonElement(cfg).jsonArray[0].jsonObject.let { c ->
-                val obs = c["outbounds"]!!.jsonArray
-                JsonObject(c + ("outbounds" to JsonArray(listOf(obs.last()) + obs.dropLast(1))))
-            },
-            "p:x",
-        )!!
-        val ping = XrayConfigBuilder.buildPing(directFirst) as JsonObject
-        assertEquals("a", ping["outbounds"]!!.jsonArray[0].jsonObject["tag"]!!.jsonPrimitive.content)
+        val auto = parsed.servers[0]
+        assertTrue(auto.canPing)
+        assertNull(XrayConfigBuilder.buildPing(auto))
+        val active = XrayConfigBuilder.build(auto, AppSettings(), Ingress.TunFd(1500, probePort = 12345))
+        val probeRule = active["routing"]!!.jsonObject["rules"]!!.jsonArray.first().jsonObject
+        assertEquals("bal", probeRule["balancerTag"]!!.jsonPrimitive.content)
+        assertEquals("probe-in", probeRule["inboundTag"]!!.jsonArray.single().jsonPrimitive.content)
     }
 
     @Test
@@ -178,6 +174,22 @@ class ParserTest {
         val ping = XrayConfigBuilder.buildPing(s) as JsonObject
         assertEquals(1, (ping["outbounds"] as JsonArray).size)
         assertTrue("inbounds" !in ping)
+    }
+
+    @Test
+    fun livePingUsesTheProxyBeforeSplitAndDirectRules() {
+        val server = LinkParser.parse(reality, "t:0")!!
+        val config = XrayConfigBuilder.build(
+            server, AppSettings(directDomains = listOf("www.gstatic.com")),
+            Ingress.TunFd(1500, appPort = 12344, probePort = 12345),
+        )
+        val inbounds = config["inbounds"]!!.jsonArray.map { it.jsonObject }
+        val probe = inbounds.single { it["tag"]!!.jsonPrimitive.content == "probe-in" }
+        assertEquals("127.0.0.1", probe["listen"]!!.jsonPrimitive.content)
+        assertEquals("password", probe["settings"]!!.jsonObject["auth"]!!.jsonPrimitive.content)
+        val rule = config["routing"]!!.jsonObject["rules"]!!.jsonArray.first().jsonObject
+        assertEquals("proxy", rule["outboundTag"]!!.jsonPrimitive.content)
+        assertEquals("probe-in", rule["inboundTag"]!!.jsonArray.single().jsonPrimitive.content)
     }
 
     @Test

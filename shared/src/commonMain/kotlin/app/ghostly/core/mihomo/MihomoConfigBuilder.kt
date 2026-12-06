@@ -59,7 +59,7 @@ object MihomoConfigBuilder {
     const val LINKS_PROVIDER = "ghostly"
     const val LINKS_FILE = "ghostly-links.txt"
 
-    private fun orderedLinks(servers: List<Server>): List<Server> =
+    internal fun orderedLinks(servers: List<Server>): List<Server> =
         servers.filter { it.link != null && it.config == null }.sortedBy { it.autoPriority }
 
     /** Does this server run on mihomo with these settings? */

@@ -218,10 +218,10 @@ data class AppSettings(
     /** Manual downloads always work; automatic mobile downloads wait for Wi-Fi/Ethernet. */
     val autoUpdateWifiOnly: Boolean = true,
     // Ping and log settings are kept per core: [pingUrl]/[pingMethod]/[logLevel] are Xray's.
-    val pingUrl: String = "https://www.gstatic.com/generate_204",
+    val pingUrl: String = app.ghostly.core.vpn.Probe.DEFAULT_URL,
     val pingMethod: PingMethod = PingMethod.PROXY_GET,
     val logLevel: String = "warning",
-    val mihomoPingUrl: String = "https://www.gstatic.com/generate_204",
+    val mihomoPingUrl: String = app.ghostly.core.vpn.Probe.DEFAULT_URL,
     val mihomoPingMethod: PingMethod = PingMethod.PROXY_GET,
     val mihomoLogLevel: String = "warning",
     /** A server that doesn't answer the ping gets a direct check: is its IP blocked, or does the TSPU cut it at ~16 KB. */

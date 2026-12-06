@@ -6,6 +6,7 @@ import android.net.VpnService
 import androidx.core.content.ContextCompat
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.Server
+import app.ghostly.core.vpn.Probe
 import app.ghostly.core.vpn.Traffic
 import app.ghostly.core.vpn.VpnBackend
 import app.ghostly.core.vpn.VpnState
@@ -43,6 +44,7 @@ object AndroidVpn : VpnBackend {
 
     /** Loopback SOCKS into the running core, for our own requests (subscriptions, pings). */
     @Volatile override var appPort: Int? = null
+    @Volatile internal var probePort: Int? = null
         internal set
 
     /** Xray's log of the current/last run (the core writes it; our own lines are marked [app]). */
@@ -134,13 +136,19 @@ object AndroidVpn : VpnBackend {
     }
 
     override suspend fun ping(server: Server, url: String): Long = withContext(Dispatchers.IO) {
-        val config = XrayConfigBuilder.buildPing(server) ?: return@withContext -1L
+        val config = XrayConfigBuilder.buildPing(server) ?: return@withContext Probe.UNAVAILABLE
         // Our own probe for GET too: the tunnel's round-trip with setup excluded, like mihomo's unified-delay.
         AndroidHttpProbe.viaXray(config, url)
     }
 
     /** The running core, set by the service while connected. */
     @Volatile internal var liveCore: libv2ray.CoreController? = null
+
+    override suspend fun pingRunning(server: Server, url: String): Long = withContext(Dispatchers.IO) {
+        val session = state.value as? VpnState.Connected
+        val port = probePort
+        if (session?.serverId != server.id || port == null) -1L else AndroidHttpProbe.socks(port, url)
+    }
 
     override suspend fun healthCheck(url: String): Long = withContext(Dispatchers.IO) {
         appPort?.let { return@withContext AndroidHttpProbe.socks(it, url) }
