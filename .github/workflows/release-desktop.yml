@@ -1,83 +1,35 @@
-name: Release macOS & Linux
+name: Stage reviewed desktop artifacts in an existing draft
 
-# Windows and Android are built and published from the maintainer's machine (signed APK, Inno
-# installer); macOS and Linux need their own OS to package, so GitHub builds them for every release.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag to attach the builds to (e.g. v0.1.8)"
+      release_id:
+        description: Existing v0.3.71 draft release ID (479147568)
         required: true
+        type: string
 
 permissions:
   contents: write
+  actions: read
+
+concurrency:
+  group: desktop-stage-071
+  cancel-in-progress: false
 
 jobs:
-  package:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest        # Apple Silicon
-            kind: mac
-            suffix: macOS-AppleSilicon
-          - os: macos-15-intel      # Intel (macos-13 runners were retired)
-            kind: mac
-            suffix: macOS-Intel
-          - os: ubuntu-22.04        # glibc old enough for most distros
-            kind: linux
-            suffix: Linux
-    runs-on: ${{ matrix.os }}
-    env:
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      GH_TOKEN: ${{ github.token }}
+  stage:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Nelxi/ghostly-vpn' && github.ref == 'refs/heads/ci/stage-desktop-0.3.71-r2'
+    runs-on: windows-latest
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          # A release builds its own tag; a manual run builds the current branch and attaches to the given tag.
-          ref: ${{ github.event.release.tag_name || github.ref }}
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Linux packaging tools
-        if: matrix.kind == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot
-
-      - name: macOS disk image
-        if: matrix.kind == 'mac'
-        run: |
-          ./gradlew :desktopApp:packageDmg --console=plain
-          mkdir -p out
-          cp "$(find desktopApp/build/compose/binaries/main/dmg -name '*.dmg' | head -1)" "out/Ghostly-${{ matrix.suffix }}.dmg"
-
-      - name: Linux packages
-        if: matrix.kind == 'linux'
-        run: |
-          ./gradlew :desktopApp:packageDeb :desktopApp:packageRpm :desktopApp:createDistributable --console=plain
-          mkdir -p out
-          cp "$(find desktopApp/build/compose/binaries/main/deb -name '*.deb' | head -1)" out/Ghostly-Linux.deb
-          cp "$(find desktopApp/build/compose/binaries/main/rpm -name '*.rpm' | head -1)" out/Ghostly-Linux.rpm
-          tar -C desktopApp/build/compose/binaries/main/app -czf out/Ghostly-Linux.tar.gz Ghostly
-
-      - name: Arch PKGBUILD + Gentoo ebuild
-        if: matrix.kind == 'linux'
-        run: |
-          VER="${TAG#v}"
-          SUM="$(sha256sum out/Ghostly-Linux.tar.gz | cut -d' ' -f1)"
-          sed -e "s/@VERSION@/$VER/g" -e "s/@SHA256@/$SUM/g" packaging/arch/PKGBUILD.in > out/PKGBUILD
-          cp packaging/gentoo/net-vpn/ghostly-bin/ghostly-bin.ebuild.in "out/ghostly-bin-$VER.ebuild"
-          head -40 out/PKGBUILD
-
-      - name: SHA-256
-        run: |
-          cd out
-          if command -v sha256sum >/dev/null; then sha256sum * > "SHA256-${{ matrix.suffix }}.txt"; else shasum -a 256 * > "SHA256-${{ matrix.suffix }}.txt"; fi
-          cat SHA256-*.txt
-
-      - name: Attach to the release
-        run: gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+          persist-credentials: false
+          sparse-checkout: |
+            tools/ci
+            packaging
+      - name: Check four immutable R2 archives and stage exactly twelve assets
+        env:
+          STAGE_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: python -I -B tools/ci/stage_071.py
