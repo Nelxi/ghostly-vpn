@@ -1,7 +1,8 @@
 package app.ghostly.core.vpn
 
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the network itself lets through, measured outside the tunnel. */
 enum class NetMode {
@@ -33,10 +34,25 @@ object NetProbe {
         else -> NetMode.OFFLINE
     }
 
-    /** All probes at once ([tls] returns the handshake time in ms, negative on failure). */
-    suspend fun run(tls: suspend (host: String, timeoutMs: Int) -> Long): NetMode = coroutineScope {
-        val ru = RUSSIAN.map { async { tls(it, TIMEOUT_MS) > 0 } }
-        val foreign = FOREIGN.map { async { tls(it, TIMEOUT_MS) > 0 } }
-        classify(ru.count { it.await() }, foreign.count { it.await() })
+    /** One deadline for the whole round. A foreign success is conclusive, a local one alone is not. */
+    suspend fun run(tls: suspend (host: String, timeoutMs: Int) -> Long): NetMode {
+        var russianOk = 0
+        var foreignOk = 0
+        withTimeoutOrNull(TIMEOUT_MS.toLong()) {
+            val hosts = RUSSIAN + FOREIGN
+            val replies = Channel<Pair<String, Boolean>>(hosts.size)
+            val jobs = hosts.map { host -> launch { replies.send(host to (tls(host, TIMEOUT_MS) > 0)) } }
+            var foreignLeft = FOREIGN.size
+            for (i in hosts.indices) {
+                val (host, ok) = replies.receive()
+                if (host in FOREIGN) {
+                    foreignLeft--
+                    if (ok) foreignOk++
+                } else if (ok) russianOk++
+                if (foreignOk > 0 || (foreignLeft == 0 && russianOk > 0)) break
+            }
+            jobs.forEach { it.cancel() }
+        }
+        return classify(russianOk, foreignOk)
     }
 }

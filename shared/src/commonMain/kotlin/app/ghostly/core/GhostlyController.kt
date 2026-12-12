@@ -16,6 +16,7 @@ import app.ghostly.core.vpn.NetProbe
 import app.ghostly.core.vpn.NetType
 import app.ghostly.core.vpn.PlatformInfo
 import app.ghostly.core.vpn.Probe
+import app.ghostly.core.vpn.RouteRecovery
 import app.ghostly.core.vpn.VpnBackend
 import app.ghostly.core.vpn.VpnState
 import app.ghostly.core.vpn.tunnelSettings
@@ -337,10 +338,9 @@ class GhostlyController(
                         connectStarted?.let { (srv, at) -> report("connect", srv, (now() - at).coerceAtLeast(1)) }
                         connectStarted = null
                         if (userWantsConnection) haptic(app.ghostly.core.vpn.Haptic.SUCCESS, fromUser = false)
-                        failoverAttempts = 0
                         retryAttempts = 0
                         releaseKillSwitch()
-                        startGuard()
+                        startGuard(s)
                         server(s.serverId)?.let { pingServers(listOf(it)) }
                         // Fresh traffic numbers right after connecting (and through the tunnel if direct is blocked).
                         if (_settings.value.autoUpdateSubs) launch(Dispatchers.IO) { kotlinx.coroutines.delay(3_000); refreshAll() }
@@ -1156,6 +1156,7 @@ class GhostlyController(
 
     suspend fun disconnect() {
         userWantsConnection = false
+        stopGuard()
         retryJob?.cancel()
         platform.killSwitch?.takeIf { it.engaged }?.release()
         backend.disconnect()
@@ -1196,57 +1197,63 @@ class GhostlyController(
             .onFailure { _events.emit(it.message ?: tr("Не удалось переподключиться")) }
     }
 
-    /**
-     * The tunnel failed while the user wants it up. First the same server again, up to
-     * [app.ghostly.core.vpn.ConnectRetry.MAX] times with a growing pause; then, with «Автосмена сервера»
-     * on, the best other server (which gets its own tries); only then the error stays on screen.
-     */
+    /** A local core/TUN startup error is not evidence that the remote server is down. */
     private suspend fun onConnectionFailed(failure: VpnState.Failed) {
         val retry = app.ghostly.core.vpn.ConnectRetry
+        retryJob?.cancel()
         if (retry.shouldRetry(retryAttempts, failure.retryable)) {
             val attempt = ++retryAttempts
             if (attempt == 1) _events.emit(tr("Не подключилось — пробую ещё раз"))
-            retryJob?.cancel()
             retryJob = scope.launch {
                 kotlinx.coroutines.delay(retry.delayMs(attempt))
-                // Still wanted and still down: the user may have pressed the button meanwhile.
-                if (userWantsConnection && backend.state.value is VpnState.Failed) reconnect()
+                // A later failure (or a new connect) owns its own retry.
+                if (userWantsConnection && backend.state.value == failure) reconnect()
             }
             return
         }
         haptic(app.ghostly.core.vpn.Haptic.ERROR, fromUser = false)
-        val current = _selected.value
-        if (!failure.retryable || !_settings.value.autoFailover || failoverAttempts >= 3) {
-            _events.emit(failure.message)
-            return
-        }
-        failoverAttempts++
-        current?.let { markFailed(it) }
-        // Not inline: this runs inside the state collector, which must stay free to see the result
-        // (and measuring the candidates takes a few seconds).
-        scope.launch {
-            val cur = server(current)
-            val others = allServers().filter { !it.isAuto && it.id != current }
-            val pick = cur?.let { pickReplacement(it, others) }
-            // Measured and nobody answers: hopping onto a dead server only hides the real error.
-            val next = pick?.server ?: if (pick?.measured == true) null
-                else bestServer(exclude = setOfNotNull(current))
-                    ?: others.filter { !it.isPublicReserve && it.id !in penalised() }.minByOrNull { it.autoPriority }
-            if (next == null) {
-                _events.emit(failure.message)
-                return@launch
-            }
-            // The user may have pressed the button while the candidates were measured.
-            if (!userWantsConnection || backend.state.value !is VpnState.Failed) return@launch
-            _events.emit(tr("«{0}» не отвечает — пробую «{1}»", cur?.name, next.name))
-            _selected.value = next.id
-            saveUi()
-            retryAttempts = 0
-            runCatching { connectTo(next) }
-        }
+        _events.emit(failure.message)
     }
 
     // ------------------------------------------------------------------ connection guard
+
+    private suspend fun routeHealth(settings: AppSettings, server: Server): Long {
+        val ms = try {
+            Probe.measure(settings.pingUrlOf(settings.core), backend::healthCheck) ?: Probe.UNAVAILABLE
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            -1L
+        }
+        if (ms != Probe.UNAVAILABLE) report("health", server, ms)
+        return ms
+    }
+
+    /** A local listener can be up even when the route is down. Never promote an untested reserve. */
+    private suspend fun recoverStartup(session: VpnState.Connected, cur: Server, net: NetType, s: AppSettings): Boolean {
+        if (noneAnsweredAt != 0L && now() - noneAnsweredAt < NONE_ANSWERED_BACKOFF_MS) return false
+        val mode = if (canProbeNet()) probeNet() else null
+        if (mode == NetMode.OFFLINE) return false
+        val pool = allServers().filter {
+            !it.isAuto && it.id != cur.id && (mode != NetMode.WHITELIST || it.isWhitelist)
+        }
+        if (pool.isEmpty()) return false
+        fun current() = userWantsConnection && backend.state.value == session &&
+            selectedServer() == cur && platform.networkType() == net && _settings.value == s
+        val next = RouteRecovery.confirm(
+            budgetMs = FAST_GUARD_DELAY_MS,
+            current = ::current,
+            recheck = { routeHealth(s, cur) },
+            reserve = { pickReplacement(cur, pool, firstBatchOnly = true).server },
+        )
+        if (next != null && current() && server(next.id) == next) {
+            failoverAttempts++
+            markFailed(cur.id)
+            select(next.id)
+            _events.emit(tr("«{0}» не отвечает — пробую «{1}»", cur.name, next.name))
+        }
+        return true
+    }
 
     private var guardJob: kotlinx.coroutines.Job? = null
 
@@ -1268,9 +1275,10 @@ class GhostlyController(
      * servers answer — a single good probe used to bounce people off LTE onto a dead route.
      * Where the network can't be probed (TUN on the desktop, iOS) the old ping rules stay.
      */
-    private fun startGuard() {
-        if (guardJob?.isActive == true) return
+    private fun startGuard(session: VpnState.Connected) {
+        stopGuard()
         guardJob = scope.launch(Dispatchers.IO) {
+            var first = true
             var fails = 0
             var regularBack = 0
             var offlineSaid = false
@@ -1281,18 +1289,24 @@ class GhostlyController(
                 var delayMs = GUARD_DELAY_MS
                 val s = _settings.value
                 val cur = selectedServer()
-                if (s.smartGuard && cur != null) {
+                // Connected means the local inbound is ready, not that the route passes traffic.
+                val startup = first && s.autoFailover && RouteRecovery.eligible(backend.state.value, cur, failoverAttempts)
+                first = false
+                if ((s.smartGuard || startup) && cur != null) {
                     val net = platform.networkType()
                     val netChanged = lastNet != null && net != lastNet
                     lastNet = net
-                    val ms = try {
-                        Probe.measure(s.pingUrlOf(s.core), backend::healthCheck) ?: -1L
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        -1L
+                    val ms = routeHealth(s, cur)
+                    if (ms > 0) failoverAttempts = 0
+                    if (startup && RouteRecovery.failed(ms) && recoverStartup(session, cur, net, s)) {
+                        kotlinx.coroutines.delay(FAST_GUARD_DELAY_MS)
+                        continue
                     }
-                    report("health", cur, ms)
+                    if (!s.smartGuard || ms == Probe.UNAVAILABLE) {
+                        fails = 0
+                        kotlinx.coroutines.delay(delayMs)
+                        continue
+                    }
                     if (ms > 0) {
                         fails = 0
                         offlineSaid = false
@@ -1371,10 +1385,9 @@ class GhostlyController(
                         kotlinx.coroutines.delay(delayMs)
                         continue
                     }
-                    // Mobile + a regular server: a dead tunnel means the white lists came on, most
-                    // likely. Switched on the first failure instead of the second.
+                    // A single ambiguous timeout isn't enough to switch, even on mobile.
                     val fastFail = net == NetType.CELLULAR && !cur.isWhitelist && !cur.isAuto
-                    if (fails >= if (fastFail) 1 else 2) {
+                    if (fails >= 2) {
                         fails = 0
                         guardFailover(cur)
                         kotlinx.coroutines.delay(if (fastFail) FAST_GUARD_DELAY_MS else 15_000)
@@ -1552,7 +1565,7 @@ class GhostlyController(
      * address isn't walked entry by entry); the fastest that answers in the first batch where anything
      * does. These probes are for failover, independent of the measurement selected for the list.
      */
-    private suspend fun pickReplacement(cur: Server, pool: List<Server>): Pick {
+    private suspend fun pickReplacement(cur: Server, pool: List<Server>, firstBatchOnly: Boolean = false): Pick {
         val candidates = pool.filter { it.canPing && it.name != cur.name }
         // Everyone failed lately (a long outage): measure them all again rather than guess.
         val ranked = app.ghostly.core.vpn.Failover.rank(candidates, cur, _pings.value, failedAt.value, now())
@@ -1575,17 +1588,20 @@ class GhostlyController(
             // Dead candidates take the whole timeout to fail: once one works, the rest get a short grace.
             val until = now() + FAILOVER_BATCH_MS
             var graceUntil = Long.MAX_VALUE
-            while (job.isActive && now() < minOf(until, graceUntil)) {
-                if (graceUntil == Long.MAX_VALUE && got.value.values.any { it > 0 }) graceUntil = now() + FAILOVER_GRACE_MS
-                kotlinx.coroutines.delay(100)
+            try {
+                while (job.isActive && now() < minOf(until, graceUntil)) {
+                    if (graceUntil == Long.MAX_VALUE && got.value.values.any { it > 0 }) graceUntil = now() + FAILOVER_GRACE_MS
+                    kotlinx.coroutines.delay(100)
+                }
+            } finally {
+                job.cancel()
             }
-            job.cancel()
             val results = got.value
             if (results.isNotEmpty()) measured = true
             val ok = results.filterValues { it > 0 }
             batch.filter { it.id in ok }.minByOrNull { ok.getValue(it.id) }?.let { return Pick(it, measured = true) }
+            if (firstBatchOnly) break
         }
-        saveUi()
         return Pick(null, measured)
     }
 

@@ -1,5 +1,6 @@
 package app.ghostly.core.vpn
 
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.cert.X509Certificate
@@ -9,7 +10,9 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * TLS handshake to host:443 on a direct socket (Android excludes the app from its own tunnel; the
@@ -27,20 +30,39 @@ object JvmNetProbe {
         }
     }
 
-    suspend fun tls(host: String, timeoutMs: Int): Long = withContext(Dispatchers.IO) {
-        runCatching {
-            val addr = InetSocketAddress(host, 443) // DNS outside the timer
-            if (addr.isUnresolved) return@runCatching -1L
-            Socket().use { raw ->
-                val t0 = System.nanoTime()
-                raw.connect(addr, timeoutMs)
-                raw.soTimeout = timeoutMs
-                (trustAll.socketFactory.createSocket(raw, host, 443, false) as SSLSocket).use { ssl ->
-                    ssl.sslParameters = ssl.sslParameters.apply { serverNames = listOf(SNIHostName(host)) }
-                    ssl.startHandshake()
+    // A native DNS lookup may outlive cancellation. Bound the outstanding blocking work to one
+    // round and close the raw socket on cancellation, including during connect or a TLS read.
+    private val workers = Dispatchers.IO.limitedParallelism(NetProbe.RUSSIAN.size + NetProbe.FOREIGN.size).asExecutor()
+
+    internal suspend fun probeSocket(timeoutMs: Int, block: (Socket) -> Long): Long =
+        withTimeoutOrNull(timeoutMs.toLong()) {
+            suspendCancellableCoroutine<Long> { result ->
+                val socket = Socket()
+                result.invokeOnCancellation { runCatching { socket.close() } }
+                workers.execute {
+                    result.resumeWith(runCatching {
+                        if (socket.isClosed) -1L else socket.use(block)
+                    })
                 }
-                ((System.nanoTime() - t0) / 1_000_000).coerceAtLeast(1)
             }
-        }.getOrDefault(-1L)
+        } ?: -1L
+
+    suspend fun tls(host: String, timeoutMs: Int): Long = try {
+        probeSocket(timeoutMs) { raw ->
+            val addr = InetSocketAddress(host, 443) // Not part of the reported RTT, but within the deadline.
+            if (addr.isUnresolved || raw.isClosed) return@probeSocket -1L
+            val t0 = System.nanoTime()
+            raw.connect(addr, timeoutMs)
+            raw.soTimeout = timeoutMs
+            (trustAll.socketFactory.createSocket(raw, host, 443, false) as SSLSocket).use { ssl ->
+                ssl.sslParameters = ssl.sslParameters.apply { serverNames = listOf(SNIHostName(host)) }
+                ssl.startHandshake()
+            }
+            ((System.nanoTime() - t0) / 1_000_000).coerceAtLeast(1)
+        }
+    } catch (_: IOException) {
+        -1L
+    } catch (_: SecurityException) {
+        -1L
     }
 }
