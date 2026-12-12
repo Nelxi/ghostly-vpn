@@ -20,13 +20,10 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class TrayLabels(val open: String, val toggle: String, val exit: String, val tooltip: String)
-
 /** Native Windows menu and message pump: showing a tray menu never waits for a Compose frame. */
 internal class WindowsTray private constructor(
     initial: TrayLabels,
     private val onOpen: () -> Unit,
-    private val onToggle: () -> Unit,
     private val onExit: () -> Unit,
 ) : AutoCloseable {
     @Volatile private var labels = initial
@@ -43,8 +40,8 @@ internal class WindowsTray private constructor(
     private val taskbarCreated = user.RegisterWindowMessage("TaskbarCreated")
     private var icon: HICON? = null
     private var ownsIcon = false
-    @Volatile internal var menuOpen = false
-        private set
+    @Volatile private var menuSnapshot: TrayLabels? = null
+    internal val menuOpen: Boolean get() = menuSnapshot != null
     private val callback = WinUser.WindowProc { hwnd, message, wParam, lParam ->
         try {
             when (message) {
@@ -131,11 +128,11 @@ internal class WindowsTray private constructor(
     private fun popup(hwnd: HWND) {
         if (closing.get() || menuOpen) return
         val menu = menus.CreatePopupMenu() ?: return
-        menuOpen = true
         val snapshot = labels
+        menuSnapshot = snapshot
         try {
             menus.AppendMenuW(menu, 0, ULONG_PTR(OPEN.toLong()), WString(snapshot.open))
-            menus.AppendMenuW(menu, 0, ULONG_PTR(TOGGLE.toLong()), WString(snapshot.toggle))
+            menus.AppendMenuW(menu, if (snapshot.onToggle == null) MF_GRAYED else 0, ULONG_PTR(TOGGLE.toLong()), WString(snapshot.toggle))
             menus.AppendMenuW(menu, 0x800, ULONG_PTR(0), null)
             menus.AppendMenuW(menu, 0, ULONG_PTR(EXIT.toLong()), WString(snapshot.exit))
             val point = POINT()
@@ -151,19 +148,20 @@ internal class WindowsTray private constructor(
             }
         } finally {
             menus.DestroyMenu(menu)
-            menuOpen = false
+            menuSnapshot = null
         }
     }
 
     private fun select(command: Int) {
         when (command) {
             OPEN -> dispatch(onOpen)
-            TOGGLE -> dispatch(onToggle)
+            // The currently displayed popup may predate the latest Compose update.
+            TOGGLE -> menuSnapshot?.onToggle?.let(::dispatch)
             EXIT -> dispatch(onExit)
         }
     }
 
-    private fun dispatch(action: () -> Unit) = EventQueue.invokeLater { action() }
+    private fun dispatch(action: () -> Unit) = EventQueue.invokeLater { if (!closing.get()) action() }
     private fun post(message: Int) { windowHandle?.let { user.PostMessage(it, message, WPARAM(0), LPARAM(0)) } }
 
     override fun close() {
@@ -224,12 +222,13 @@ internal class WindowsTray private constructor(
         private const val NIN_KEYSELECT = 0x401
         private const val NIN_BALLOONUSERCLICK = 0x405
         internal const val OPEN = 1
+        private const val MF_GRAYED = 1
         private const val TOGGLE = 2
         private const val EXIT = 3
 
-        fun create(labels: TrayLabels, onOpen: () -> Unit, onToggle: () -> Unit, onExit: () -> Unit): WindowsTray? {
+        fun create(labels: TrayLabels, onOpen: () -> Unit, onExit: () -> Unit): WindowsTray? {
             if (hostOs != HostOs.WINDOWS) return null
-            val tray = WindowsTray(labels, onOpen, onToggle, onExit)
+            val tray = WindowsTray(labels, onOpen, onExit)
             return try {
                 tray.loop.start()
                 tray.loop.runAsync(Callable { tray.initialize() }).get(3, TimeUnit.SECONDS)

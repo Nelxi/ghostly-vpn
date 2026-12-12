@@ -45,7 +45,7 @@ class ComposeWindowActivationTest {
             }
             val tray = remember {
                 WindowsTray.create(TrayLabels("Open test window", "Connect", "Exit", "Ghostly restore regression test"),
-                    ::open, {}, {}).also { usedNativeTray = it != null; nativeTray = it }
+                    ::open, {}).also { usedNativeTray = it != null; nativeTray = it }
             }
             fun requestOpen() {
                 val hwnd = tray?.windowHandle

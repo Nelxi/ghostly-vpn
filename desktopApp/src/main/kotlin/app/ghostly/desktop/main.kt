@@ -111,11 +111,14 @@ fun main(args: Array<String>) {
         }
 
         androidx.compose.runtime.SideEffect { showWindow.set(::show) }
-        val labels = TrayLabels(tr("Открыть Ghostly"),
-            if (state is VpnState.Connected) tr("Отключить") else tr("Подключить"),
-            tr("Выход"), if (state is VpnState.Connected) tr("Ghostly — защищено") else "Ghostly")
+        val selectedId by c.selectedServerId.collectAsState()
+        val profiles by c.profiles.collectAsState()
+        val serverId = androidx.compose.runtime.remember(selectedId, profiles) { c.selectedServer()?.id }
+        val labels = androidx.compose.runtime.remember(state, serverId, app.ghostly.i18n.L10n.language) {
+            trayLabels(c, state, serverId)
+        }
         val nativeTray = androidx.compose.runtime.remember {
-            WindowsTray.create(labels, ::show, { c.toggle() }, ::quit)
+            WindowsTray.create(labels, ::show, ::quit)
         }
         androidx.compose.runtime.DisposableEffect(nativeTray) {
             onDispose { nativeTray?.close(); showWindow.set(null) }
@@ -160,13 +163,13 @@ fun main(args: Array<String>) {
             Tray(
                 icon = icon,
                 state = trayState,
-                tooltip = if (state is VpnState.Connected) tr("Ghostly — защищено") else "Ghostly",
+                tooltip = labels.tooltip,
                 onAction = ::show,
                 menu = {
-                    Item(tr("Открыть Ghostly"), onClick = ::show)
-                    Item(if (state is VpnState.Connected) tr("Отключить") else tr("Подключить"), onClick = { c.toggle() })
+                    Item(labels.open, onClick = ::show)
+                    Item(labels.toggle, enabled = labels.onToggle != null, onClick = labels.onToggle ?: {})
                     Separator()
-                    Item(tr("Выход"), onClick = ::quit)
+                    Item(labels.exit, onClick = ::quit)
                 },
             )
         }

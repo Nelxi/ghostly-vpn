@@ -19,7 +19,7 @@ class WindowsTrayTest {
         val opened = LinkedBlockingQueue<Boolean>()
         val tray = assertNotNull(WindowsTray.create(
             TrayLabels("Open test window", "Connect", "Exit", "Ghostly tray regression test"),
-            { opened.add(EventQueue.isDispatchThread()) }, {}, {},
+            { opened.add(EventQueue.isDispatchThread()) }, {},
         ))
         val user = User32.INSTANCE
         val hwnd = assertNotNull(tray.windowHandle)
