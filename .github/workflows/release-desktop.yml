@@ -1,19 +1,12 @@
-name: Release macOS & Linux
-
-# Windows and Android are built and published from the maintainer's machine (signed APK, Inno
-# installer); macOS and Linux need their own OS to package, so GitHub builds them for every release.
+name: Desktop candidates only
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to attach the builds to (e.g. v0.1.8)"
+        description: "Candidate version (no release or tag is created)"
         required: true
-
 permissions:
-  contents: write
-
+  contents: read
 jobs:
   package:
     strategy:
@@ -31,13 +24,11 @@ jobs:
             suffix: Linux
     runs-on: ${{ matrix.os }}
     env:
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      GH_TOKEN: ${{ github.token }}
+      TAG: v0.3.69
     steps:
       - uses: actions/checkout@v4
         with:
-          # A release builds its own tag; a manual run builds the current branch and attaches to the given tag.
-          ref: ${{ github.event.release.tag_name || github.ref }}
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -79,5 +70,11 @@ jobs:
           if command -v sha256sum >/dev/null; then sha256sum * > "SHA256-${{ matrix.suffix }}.txt"; else shasum -a 256 * > "SHA256-${{ matrix.suffix }}.txt"; fi
           cat SHA256-*.txt
 
-      - name: Attach to the release
-        run: gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Store candidate in this run only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-candidate-${{ matrix.suffix }}
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
