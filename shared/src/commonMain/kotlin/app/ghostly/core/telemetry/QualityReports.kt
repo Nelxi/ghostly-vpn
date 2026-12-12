@@ -14,6 +14,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,11 +68,23 @@ class QualityReports(
     private val enabled: () -> Boolean,
     private val now: () -> Long,
 ) {
-    private val gate = Mutex()
-    private val buffer = ArrayList<QualityEvent>()
-    // Counted from the start: the first measurements wait for company instead of going out one by one.
-    private var lastSentAt = now()
-    private var sending = false
+    // One window per uninterrupted opt-in. Neither queued work nor an old response can cross OFF → ON.
+    private class Window(var lastSentAt: Long) {
+        val token = Any() // Queued callbacks carry only the token, never the old buffer.
+        val gate = Mutex()
+        val buffer = ArrayList<QualityEvent>()
+        val sender = MutableStateFlow<Job?>(null)
+    }
+
+    private val active = MutableStateFlow(if (enabled()) Window(now()) else null)
+
+    /** Called synchronously, not by a conflating settings collector. Never waits for network I/O. */
+    internal fun setEnabled(allowed: Boolean) {
+        if (allowed) active.compareAndSet(null, Window(now()))
+        else active.getAndUpdate { null }?.sender?.value?.cancel()
+    }
+
+    private fun current(window: Window) = enabled() && active.value === window
 
     private val client by lazy {
         HttpClient {
@@ -82,30 +100,50 @@ class QualityReports(
 
     /** Remembers one measurement; a batch goes out when enough piled up or enough time passed. */
     fun record(kind: String, server: String, protocol: String, ms: Long, net: String, core: String, method: String? = null, block: String? = null) {
+        record(kind, server, protocol, ms, core, method, block) { net }
+    }
+
+    // Capture consent before the caller looks up eligibility and network type, not after dispatch.
+    internal fun record(kind: String, server: String, protocol: String, ms: Long, core: String, method: String?, block: String?, network: () -> String?) {
+        val token = active.value?.token ?: return
         if (!enabled()) return
+        val net = network() ?: return
         val at = now()
+        if (!enabled() || active.value?.token !== token) return
         scope.launch {
-            val batch = gate.withLock {
-                buffer += QualityEvent(kind, server.take(80), protocol.take(24), ms > 0, ms.coerceIn(0, 60_000), net, at / 1000, method, block)
-                trim(buffer, MAX_KEPT)
-                if (sending || !due(buffer.size, lastSentAt, at)) return@launch
-                sending = true
-                QualityBatch(app = appVersion, os = os, core = core, events = buffer.toList())
+            val window = active.value?.takeIf { it.token === token } ?: return@launch
+            val sender = coroutineContext.job
+            val batch = window.gate.withLock {
+                if (!current(window)) return@launch
+                window.buffer += QualityEvent(kind, server.take(80), protocol.take(24), ms > 0, ms.coerceIn(0, 60_000), net, at / 1000, method, block)
+                trim(window.buffer, MAX_KEPT)
+                if (window.sender.value != null || !due(window.buffer.size, window.lastSentAt, at)) return@launch
+                window.sender.value = sender
+                QualityBatch(app = appVersion, os = os, core = core, events = window.buffer.toList())
             }
-            val sent = runCatching { send(batch) }.getOrElse { if (it is CancellationException) throw it; false }
-            gate.withLock {
-                sending = false
-                lastSentAt = at
-                if (sent) buffer.removeAll(batch.events.toSet())
+            try {
+                // OFF racing with sender registration either cancels this job or wins this check.
+                if (!current(window)) return@launch
+                val sent = runCatching { send(window, batch) }.getOrElse { if (it is CancellationException) throw it; false }
+                window.gate.withLock {
+                    window.lastSentAt = at
+                    if (sent) window.buffer.removeAll(batch.events.toSet())
+                }
+            } finally {
+                window.sender.compareAndSet(sender, null)
             }
         }
     }
 
-    private suspend fun send(batch: QualityBatch): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    private suspend fun send(window: Window, batch: QualityBatch): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (!current(window)) return@withContext false
         val body = JsonX.encodeToString(QualityBatch.serializer(), batch)
         for (host in listOf(GhostlyDomains.COM, GhostlyDomains.MAIN)) {
+            val http = client // May initialise lazily. Recheck cancellation and consent afterwards.
+            currentCoroutineContext().ensureActive()
+            if (!current(window)) return@withContext false
             val ok = runCatching {
-                client.post("https://$host$PATH") {
+                http.post("https://$host$PATH") {
                     // No device model, no cookies: the app's version and OS are all the server gets.
                     header("User-Agent", "GhostlyVPN/$appVersion ($os)")
                     header("X-GV", "1")

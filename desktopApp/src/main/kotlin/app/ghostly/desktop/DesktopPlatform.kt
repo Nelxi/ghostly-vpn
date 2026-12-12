@@ -193,8 +193,10 @@ class DesktopPlatform : PlatformInfo {
     // on the site instead of cutting each other off. Several takes per action, picked at random.
     private class Pcm(val format: javax.sound.sampled.AudioFormat, val bytes: ByteArray)
 
-    private val pcm: Map<String, List<Pcm>> by lazy {
-        mapOf("click" to 3, "press" to 4, "success" to 4, "error" to 2, "hover" to 5, "whoosh" to 1).mapValues { (name, n) ->
+    private val pcm = mapOf(
+        "click" to 3, "press" to 4, "success" to 4, "error" to 2, "hover" to 5, "whoosh" to 1,
+    ).mapValues { (name, n) ->
+        lazy {
             (0 until n).mapNotNull { i ->
                 runCatching {
                     val res = DesktopPlatform::class.java.getResourceAsStream("/sounds/ui_${name}_$i.wav") ?: return@runCatching null
@@ -206,9 +208,10 @@ class DesktopPlatform : PlatformInfo {
     private val playing = java.util.concurrent.atomic.AtomicInteger()
 
     private fun play(name: String, volume: Float) {
-        val take = pcm[name]?.randomOrNull() ?: return
         if (volume <= 0.001f || playing.get() >= 12) return
         Thread {
+            // The first hover or page change must not read the entire sound pack on the UI thread.
+            val take = pcm[name]?.value?.randomOrNull() ?: return@Thread
             runCatching {
                 val clip = javax.sound.sampled.AudioSystem.getClip()
                 clip.open(take.format, take.bytes, 0, take.bytes.size)

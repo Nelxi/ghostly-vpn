@@ -38,13 +38,19 @@ class MihomoVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
-    private var running = false
+    @Volatile private var running = false
+    @Volatile private var sessionId: String? = null
+    // Command delivery precedes the IO mutex. A suspended older start/stop must not own a later one.
+    private class Command(val session: String?)
+    @Volatile private var latest = Command(null)
     private var serverName = ""
     private var subscriptionName: String? = null
     private var subscriptionLine: String? = null
     private var canSwitch = false
     private var connectedAt: Long? = null
     private var statsJob: kotlinx.coroutines.Job? = null
+    private val networkGate = Any()
+    private var destroyed = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var logcatJob: kotlinx.coroutines.Job? = null
 
@@ -76,11 +82,14 @@ class MihomoVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> scope.launch { stop() }
+            ACTION_STOP -> requestStop()
             ACTION_START -> {
-                // A start right after a stop: the stop's delayed process kill must not take this start with it.
-                killJob?.cancel()
-                killJob = null
+                val command = Command(intent.getStringExtra(EXTRA_SESSION))
+                synchronized(terminationGate) {
+                    latest = command
+                    killJob?.cancel()
+                    killJob = null
+                }
                 serverName = intent.getStringExtra(EXTRA_NAME).orEmpty()
                 subscriptionName = intent.getStringExtra(EXTRA_SUBSCRIPTION)
                 subscriptionLine = intent.getStringExtra(EXTRA_SUBSCRIPTION_LINE)
@@ -93,24 +102,31 @@ class MihomoVpnService : VpnService() {
                 }
                 connectedAt = null
                 goForeground(getString(R.string.notif_connecting))
-                scope.launch { start(intent) }
+                scope.launch { start(intent, command) }
             }
             ACTION_PING -> {
-                killJob?.cancel()
-                killJob = null
-                scope.launch { pingCore(intent) }
+                val command = synchronized(terminationGate) {
+                    killJob?.cancel()
+                    killJob = null
+                    latest
+                }
+                scope.launch { pingCore(intent, command) }
             }
             ACTION_PING_DONE -> scope.launch { pingDone() }
             // Restarted by the system without our request (START_STICKY after a kill): nothing to resume.
-            else -> scope.launch { stop() }
+            else -> requestStop()
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun start(intent: Intent) = lock.withLock {
+    private suspend fun start(intent: Intent, command: Command) = lock.withLock {
+        if (latest !== command) return@withLock
+        sessionId = command.session
         try {
             startLog()
-            pinging = false
+            pinging = null
+            // A handover can start again on this same service without an intervening shutdown.
+            stopWatchingNetwork()
             if (running) runCatching { Clash.stopTun() }
             val mtu = intent.getIntExtra(EXTRA_MTU, 1500)
             val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
@@ -170,6 +186,7 @@ class MihomoVpnService : VpnService() {
                 SplitMode.BYPASS_SELECTED -> (apps.toSet() - packageName).forEach { runCatching { builder.addDisallowedApplication(it) } }
                 SplitMode.OFF -> Unit
             }
+            if (latest !== command) return@withLock
             val fd = builder.establish()?.detachFd() ?: throw IllegalStateException(tr("Нет разрешения на VPN"))
 
             val connectivity = getSystemService(ConnectivityManager::class.java)
@@ -186,6 +203,7 @@ class MihomoVpnService : VpnService() {
                 },
             )
             running = true
+            if (latest !== command) return@withLock
             watchNetwork()
             log("tun up (fd=$fd, stack=system, split=$split), own package inside the tunnel; reporting connected")
             report(STATE_CONNECTED)
@@ -193,10 +211,11 @@ class MihomoVpnService : VpnService() {
             updateNotification()
             if (controller > 0 && secret != null) startStats(controller, secret)
         } catch (e: Throwable) {
+            if (latest !== command) return@withLock
             Log.e(TAG, "start failed", e)
             log("start failed: " + Log.getStackTraceString(e))
             report(STATE_FAILED, e.message?.takeIf { it.isNotBlank() }?.let { "Mihomo: $it" } ?: tr("Mihomo не запустился"))
-            shutdown()
+            shutdown(command)
         }
     }
 
@@ -205,10 +224,10 @@ class MihomoVpnService : VpnService() {
     // a proxies-only config with a controller (no TUN, no VPN, no foreground), measures over REST and
     // then lets it go. A real connect simply loads its own profile over it.
 
-    private var pinging = false
+    private var pinging: Command? = null
 
-    private suspend fun pingCore(intent: Intent): Unit = lock.withLock {
-        if (running) return@withLock
+    private suspend fun pingCore(intent: Intent, command: Command): Unit = lock.withLock {
+        if (running || latest !== command) return@withLock
         try {
             Clash.patchOverride(
                 Clash.OverrideSlot.Session,
@@ -218,7 +237,7 @@ class MihomoVpnService : VpnService() {
                 },
             )
             Clash.load(AndroidMihomo.pingDir(this)).await()
-            pinging = true
+            pinging = command
         } catch (e: Throwable) {
             Log.w(TAG, "ping core failed", e)
         }
@@ -226,51 +245,75 @@ class MihomoVpnService : VpnService() {
     }
 
     private suspend fun pingDone(): Unit = lock.withLock {
-        if (running || !pinging) return@withLock
-        pinging = false
+        val command = pinging ?: return@withLock
+        if (running) return@withLock
+        pinging = null
         runCatching { Clash.reset() }
         runCatching { Clash.clearOverride(Clash.OverrideSlot.Session) }
-        stopSelf()
-        killJob = scope.launch {
-            delay(300)
-            if (!running) android.os.Process.killProcess(android.os.Process.myPid())
-        }
-        Unit
+        retire(command, foreground = false)
     }
 
-    private suspend fun stop() = lock.withLock {
+    private fun requestStop() {
+        val command = synchronized(terminationGate) {
+            Command(latest.session).also { latest = it }
+        }
+        scope.launch { stop(command) }
+    }
+
+    private suspend fun stop(command: Command) = lock.withLock {
+        if (latest !== command) return@withLock
+        // Stop may win the mutex before start has even assigned its session.
+        sessionId = command.session
         report(STATE_IDLE)
-        shutdown()
+        shutdown(command)
     }
 
     /** Stop the core and end the process: the next start loads a fresh one. */
-    private fun shutdown() {
+    private fun shutdown(command: Command) {
         log("shutdown")
         statsJob?.cancel()
         statsJob = null
         connectedAt = null
-        networkCallback?.let { runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
-        networkCallback = null
+        stopWatchingNetwork()
         if (running) {
             runCatching { Clash.stopTun() }
             runCatching { Clash.reset() }
         }
         runCatching { Clash.clearOverride(Clash.OverrideSlot.Session) }
         running = false
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
-        killJob = scope.launch {
-            delay(300)
-            android.os.Process.killProcess(android.os.Process.myPid())
+        retire(command, foreground = true)
+    }
+
+    private fun retire(command: Command, foreground: Boolean) {
+        synchronized(terminationGate) {
+            // A new foreground start may already have arrived while native teardown ran.
+            if (latest !== command) return
+            if (foreground) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            killJob = scope.launch {
+                delay(300)
+                synchronized(terminationGate) {
+                    if (isActive && latest === command && !running) android.os.Process.killProcess(android.os.Process.myPid())
+                }
+            }
         }
     }
 
     private fun report(state: String, message: String? = null) {
         sendBroadcast(
             Intent(ACTION_STATE).setPackage(packageName)
+                .putExtra(EXTRA_SESSION, sessionId)
                 .putExtra(EXTRA_STATE, state)
                 .putExtra(EXTRA_MESSAGE, message),
         )
+    }
+
+    private fun stopWatchingNetwork(final: Boolean = false) {
+        val old = synchronized(networkGate) {
+            if (final) destroyed = true
+            networkCallback.also { networkCallback = null }
+        } ?: return
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(old) }
     }
 
     /** Follow the physical network: correct transport for Android, and fresh connections after a switch. */
@@ -278,27 +321,37 @@ class MihomoVpnService : VpnService() {
         val cm = getSystemService(ConnectivityManager::class.java)
         var first = true
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
+            // A callback already dispatched before unregister may still reach us.
+            private fun ifCurrent(action: () -> Unit) {
+                synchronized(networkGate) { if (networkCallback === this) action() }
+            }
+            override fun onAvailable(network: Network) = ifCurrent {
                 setUnderlyingNetworks(arrayOf(network))
                 if (!first) runCatching { Clash.notifyNetworkChanged(true) }
                 first = false
             }
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = setUnderlyingNetworks(arrayOf(network)).let { }
-            override fun onLost(network: Network) = setUnderlyingNetworks(null).let { }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                ifCurrent { setUnderlyingNetworks(arrayOf(network)) }
+            override fun onLost(network: Network) = ifCurrent { setUnderlyingNetworks(null) }
         }
         val req = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        runCatching { cm.requestNetwork(req, cb) }.onSuccess { networkCallback = cb }
+        synchronized(networkGate) {
+            if (destroyed) return
+            networkCallback = cb
+            runCatching { cm.requestNetwork(req, cb) }.onFailure { networkCallback = null }
+        }
     }
 
     override fun onRevoke() {
         // Another VPN took over (also our own Xray service when the user switches cores).
-        scope.launch { stop() }
+        requestStop()
     }
 
     override fun onDestroy() {
+        stopWatchingNetwork(final = true)
         if (running) {
             runCatching { Clash.stopTun() }
             report(STATE_IDLE)
@@ -363,6 +416,7 @@ class MihomoVpnService : VpnService() {
     )
 
     companion object {
+        private val terminationGate = Any()
         /** The pending "end this process" of the last stop; a new start cancels it. */
         @Volatile private var killJob: kotlinx.coroutines.Job? = null
 
@@ -382,6 +436,7 @@ class MihomoVpnService : VpnService() {
         const val EXTRA_IPV6 = "ipv6"
         const val EXTRA_SPLIT_MODE = "split_mode"
         const val EXTRA_SPLIT_APPS = "split_apps"
+        const val EXTRA_SESSION = "session"
         const val EXTRA_STATE = "state"
         const val EXTRA_MESSAGE = "message"
         const val STATE_CONNECTED = "connected"

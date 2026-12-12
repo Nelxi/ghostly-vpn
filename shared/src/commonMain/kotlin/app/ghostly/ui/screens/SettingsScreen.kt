@@ -104,6 +104,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -339,9 +343,9 @@ private fun MainSettings(controller: GhostlyController, contentPadding: PaddingV
             if (controller.platform.updateAsset != null) {
                 ToggleRow(tr("Искать обновления приложения"), tr("Каждые 2 минуты"), s.autoCheckUpdates, Icons.Rounded.Refresh) { v -> set { it.copy(autoCheckUpdates = v) } }
                 ToggleRow(
-                    tr("Ставить обновления автоматически"),
+                    if (controller.platform.isDesktop) tr("Ставить обновления автоматически") else tr("Скачивать обновления автоматически"),
                     if (controller.platform.isDesktop) tr("Скачается, проверится по SHA-256 и установится само; VPN включится обратно")
-                    else tr("Скачается само и откроет окно установки"),
+                    else tr("Для установки нажмите «Обновить»"),
                     s.autoInstallUpdates, Icons.Rounded.RocketLaunch,
                 ) { v -> set { it.copy(autoInstallUpdates = v) } }
                 if (!controller.platform.isDesktop) {
@@ -366,10 +370,26 @@ private fun MainSettings(controller: GhostlyController, contentPadding: PaddingV
             }
         }
 
-        SectionTitle(tr("Внешний вид"))
+        // This is a scrolling Column, not a lazy list. Don't query the Windows registry or
+        // decode a wallpaper on every tab transition just to decide which switches to show.
+        val platform = controller.platform
+        var nearAppearance by remember(platform) { mutableStateOf(false) }
+        val prefetch = with(LocalDensity.current) { 240.dp.toPx() }
+        val watch = if (!platform.isDesktop || nearAppearance) Modifier else Modifier.onGloballyPositioned {
+            if (it.positionInRoot().y <= it.findRootCoordinates().size.height + prefetch) nearAppearance = true
+        }
+        SectionTitle(tr("Внешний вид"), watch)
         Group {
-            val monetAccent = remember { controller.platform.systemAccent() }
-            val wallAccent = remember { if (controller.platform.isDesktop) controller.platform.wallpaperAccent() else null }
+            val (monetAccent, wallAccent) = if (platform.isDesktop) {
+                val accents by androidx.compose.runtime.produceState<Pair<Long?, Long?>>(
+                    null to null, platform, nearAppearance,
+                ) {
+                    if (nearAppearance) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        platform.systemAccent() to platform.wallpaperAccent()
+                    }
+                }
+                accents
+            } else remember(platform) { platform.systemAccent() to null }
             if (monetAccent != null) {
                 ToggleRow(
                     if (controller.platform.isDesktop) tr("Акцент Windows") else tr("Цвета системы"),
@@ -418,6 +438,12 @@ private fun MainSettings(controller: GhostlyController, contentPadding: PaddingV
                     tr("Сцена"), tr("Призрак подпевает музыке, которая играет {0}, а интерфейс светится и движется в её ритме и настроении", stage.whereLabel),
                     s.stageMode, Icons.Rounded.MusicNote,
                 ) { v -> set { it.copy(stageMode = v) }; if (v) stage.requestSetup() }
+                if (!controller.platform.isDesktop) {
+                    Text(
+                        tr("С доступом к уведомлениям Ghostly видит текущий трек. Если текста песни нет в кэше, Ghostly отправляет название и исполнителя на lrclib.net, чтобы найти текст."),
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
                 val need by stage.setupNeeded.collectAsState()
                 if (s.stageMode && need != null) {
                     SettingRow(tr("Дать доступ для сцены"), need, Icons.Rounded.MusicNote, onClick = { stage.requestSetup() }) { Chevron() }
@@ -957,10 +983,13 @@ private fun AdvancedPage(controller: GhostlyController, contentPadding: PaddingV
                 s.blockCheck, Icons.Rounded.Shield,
             ) { v -> set { it.copy(blockCheck = v) } }
             ToggleRow(
-                tr("Анонимная статистика качества"),
-                tr("Ghostly отправляет пинги и подключения к своим серверам и тип сети (Wi-Fi или мобильная). Сервер видит только регион, город и оператора, без подписки и устройства: так мы узнаём, какие серверы работают у каждого оператора"),
+                tr("Отчёты о качестве"), null,
                 s.qualityReports, Icons.Rounded.Insights,
             ) { v -> set { it.copy(qualityReports = v) } }
+            Text(
+                tr("Для диагностики Ghostly получает имя сервера, протокол, время, задержку, результат проверки, тип сети, ОС, версию приложения и ядро VPN. По IP можно определить город и оператора. При отключении новые события не собираются."),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
         SectionTitle(tr("Журнал · {0}", coreName(core)))
         Group {

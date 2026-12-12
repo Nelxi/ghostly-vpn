@@ -69,7 +69,6 @@ object AndroidVpn : VpnBackend {
 
     fun init(context: Context) {
         app = context.applicationContext
-        ensureCore()
     }
 
     @Synchronized
@@ -138,6 +137,7 @@ object AndroidVpn : VpnBackend {
     override suspend fun ping(server: Server, url: String): Long = withContext(Dispatchers.IO) {
         val config = XrayConfigBuilder.buildPing(server) ?: return@withContext Probe.UNAVAILABLE
         // Our own probe for GET too: the tunnel's round-trip with setup excluded, like mihomo's unified-delay.
+        ensureCore()
         AndroidHttpProbe.viaXray(config, url)
     }
 
@@ -160,5 +160,8 @@ object AndroidVpn : VpnBackend {
         }
     }
 
-    override fun coreVersion(): String = runCatching { Libv2ray.checkVersionX() }.getOrDefault("Xray")
+    override fun coreVersion(): String = runCatching {
+        ensureCore()
+        Libv2ray.checkVersionX()
+    }.getOrDefault("Xray")
 }

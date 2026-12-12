@@ -105,7 +105,7 @@ fun UpdateBanner(controller: GhostlyController, modifier: Modifier = Modifier, c
                 Spacer(Modifier.height(10.dp))
                 AccentButton(
                     if (step is UpdateStep.Failed) tr("Попробовать ещё раз") else tr("Обновить"),
-                    { controller.haptic(); controller.updater.reset(); controller.installUpdate() },
+                    { controller.haptic(); controller.installUpdate(o) },
                     Modifier.fillMaxWidth(), icon = Icons.Rounded.SystemUpdate,
                 )
             }

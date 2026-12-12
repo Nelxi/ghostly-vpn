@@ -11,6 +11,13 @@ internal class HandoverRecovery {
     private var lostPath = false
     private var suspect: ProbeNetwork? = null
 
+    // A queued decision can go stale before acquiring the tunnel lock.
+    private var rebindIssued = false
+
+    fun rebindSkipped() {
+        rebindIssued = false
+    }
+
     fun invalidateSample() {
         suspect = null
     }
@@ -23,20 +30,19 @@ internal class HandoverRecovery {
         if (path == null || ms > 0) {
             healthy = path?.takeUnless { it.type == NetType.UNKNOWN }
             lostPath = false
+            rebindIssued = false
             return Action.NORMAL
         }
-        if (healthy == null || !RouteRecovery.failed(ms)) return Action.NORMAL
-        if (path.type == NetType.UNKNOWN) {
-            lostPath = true
-            return Action.RETRY
-        }
-        if (!lostPath && healthy == path) return Action.NORMAL
-        if (!link.validated) return Action.RETRY
+        if (healthy == null || rebindIssued || !RouteRecovery.failed(ms)) return Action.NORMAL
+        // A failed observation on another path also counts when no UNKNOWN sample was seen.
+        if (path != healthy) lostPath = true
+        if (!lostPath) return Action.NORMAL
+        if (path.type == NetType.UNKNOWN || !link.validated) return Action.RETRY
         if (previous != path) {
             suspect = path
             return Action.RETRY
         }
-        healthy = null // never loop a broken server; another successful route must arm recovery again
+        rebindIssued = true // only a skipped start or another successful route can arm recovery again
         return Action.REBIND
     }
 }

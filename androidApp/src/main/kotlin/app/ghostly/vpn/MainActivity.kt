@@ -100,8 +100,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        app.platform.updateResumed = true
         // onStart may come while the lock screen is still up: the ambient gets another chance once it is gone.
         app.platform.ambientVisible(true)
+    }
+
+    override fun onPause() {
+        app.platform.updateResumed = false
+        super.onPause()
     }
 
     override fun onStop() {

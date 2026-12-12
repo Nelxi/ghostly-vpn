@@ -56,6 +56,7 @@ class SubscriptionClient(private val platform: PlatformInfo) {
             requestTimeoutMillis = 15_000
             connectTimeoutMillis = 7_000
         }
+        install(SubscriptionOrigins)
         followRedirects = true
         expectSuccess = false
     }
@@ -145,11 +146,13 @@ class SubscriptionClient(private val platform: PlatformInfo) {
             header("x-net", platform.networkType().name)
         }
         // Ghostly's server wants proof that this is the real app (trials on Android): answer once and ask again.
-        if (!attested) Attest.parse(response.headers[Attest.HEADER])?.let { ask ->
-            // The second request carries a one-off query: a caching mirror in front of the server must
-            // not hand back the "prove it" answer it stored a moment ago.
-            if (answerAttest(client, url, ua, ask)) {
-                return fetchOnce(client, Attest.again(url, ask), idPrefix, ua, attested = true).copy(fetchedFrom = url)
+        if (!attested && mayAttest(io.ktor.http.Url(url.trim()), response.call.request.url)) {
+            Attest.parse(response.headers[Attest.HEADER])?.let { ask ->
+                // The second request carries a one-off query: a caching mirror in front of the server must
+                // not hand back the "prove it" answer it stored a moment ago.
+                if (answerAttest(client, url, ua, ask)) {
+                    return fetchOnce(client, Attest.again(url, ask), idPrefix, ua, attested = true).copy(fetchedFrom = url)
+                }
             }
         }
         val body = response.bodyAsText()

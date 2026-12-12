@@ -175,7 +175,8 @@ class Updater(
     @kotlin.concurrent.Volatile
     private var downloadingVersion: String? = null
 
-    fun mayAutoDownload(version: String): Boolean = pausedVersion != version && autoDownloadAllowed() && mayAutoInstall(version)
+    fun mayAutoDownload(version: String): Boolean = pausedVersion != version &&
+        (preparedVersion != version || platform.canAutoInstall()) && autoDownloadAllowed() && mayAutoInstall(version)
 
     /** One download / hand-over at a time, whoever asked (the background loop or a tap). */
     private val busy = Mutex()
@@ -192,6 +193,7 @@ class Updater(
         }
     }
 
+    @kotlin.concurrent.Volatile
     private var preparedVersion: String? = null
 
     /**
@@ -232,8 +234,7 @@ class Updater(
                 return
             }
             preparedVersion = offer.version
-            // The download may have taken minutes and the app may have left the screen meanwhile: the
-            // verified file stays where it is, and the installer starts when the app is opened again.
+            // Keep the verified bytes when a tap is required or the platform left the foreground.
             if (auto && !(platform.canAutoInstall() && mayAutoInstall(offer.version))) {
                 _step.value = UpdateStep.Idle
                 return
@@ -250,7 +251,7 @@ class Updater(
                 // Written down before the hand-over: the desktop app quits inside installUpdate.
                 saveTry(InstallTry(offer.version, autoTries + if (auto) 1 else 0, nowMs()))
                 try {
-                    platform.installUpdate(path)
+                    platform.installUpdate(path, offer)
                     handedOver = true
                 } catch (e: Exception) {
                     // The installer never started (no permission yet, nothing to show it): not a try.

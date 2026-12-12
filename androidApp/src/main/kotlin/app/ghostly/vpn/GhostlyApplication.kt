@@ -21,6 +21,7 @@ import app.ghostly.core.vpn.PlatformInfo
 import app.ghostly.vpn.trial.AndroidTrialAttestation
 import app.ghostly.vpn.service.AndroidVpn
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.ghostly.i18n.tr
 
@@ -38,6 +39,12 @@ class GhostlyApplication : Application() {
         AndroidVpn.init(this)
         app.ghostly.vpn.service.AndroidMihomo.init(this)
         platform.preloadSounds()
+        // First install/update can unpack tens of MB. Warm up off the launch thread;
+        // every consumer waits on the same synchronized initializer and can retry a failed warm-up.
+        controller.scope.launch(Dispatchers.IO) {
+            runCatching { AndroidVpn.ensureCore() }
+                .onFailure { android.util.Log.e("GhostlyVpn", "Core warm-up failed", it) }
+        }
         // Translations before the first notification or screen (a small asset read).
         kotlinx.coroutines.runBlocking { app.ghostly.i18n.L10n.load(controller.settings.value.language) }
         app.ghostly.vpn.service.GhostlyWidget.watch(this)
@@ -401,10 +408,13 @@ class AndroidPlatform(private val context: Context) : PlatformInfo {
                 app.ghostly.vpn.service.AndroidMihomo.appPort
             else -> null
         }
+        check(urls.isNotEmpty() && urls.all { it.startsWith("https://") })
+        val target = updateTarget(sha256, size)
         return app.ghostly.core.update.downloadVerifiedTo(
-            java.io.File(context.cacheDir, "updates/$updateAsset"), urls, sha256, size, onProgress,
-            socksPort = tunnelPort,
-        )
+            target, urls, sha256, size, onProgress, socksPort = tunnelPort,
+        ).also {
+            check(target.length() == size) { tr("Не удалось скачать обновление") }
+        }
     }
 
     override fun clearDownloadedUpdate() {
@@ -415,30 +425,78 @@ class AndroidPlatform(private val context: Context) : PlatformInfo {
     @Volatile
     var onScreen = false
 
-    // Android 10+ silently refuses to open the installer for an app that is not on screen (a running VPN
-    // service does not count): the hand-over would do nothing, and an installer popping up over another
-    // app on older versions is no better. The download waits for the app to be opened.
-    override fun canAutoInstall(): Boolean =
-        onScreen && (Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls())
+    @Volatile
+    var updateResumed = false
 
-    override fun installUpdate(path: String) {
-        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
-            context.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+    override fun canAutoDownloadUpdate(): Boolean =
+        updateAsset != null && onScreen && context.packageManager.canRequestPackageInstalls()
+
+    override fun canAutoInstall(): Boolean = false
+
+    // A later release must never replace bytes behind an already granted content URI.
+    private fun updateTarget(digest: String, size: Long): java.io.File {
+        val asset = checkNotNull(updateAsset) { tr("Не удалось скачать обновление") }
+        check(size > 0 && digest.matches(Regex("[0-9a-f]{64}"))) { tr("Не удалось скачать обновление") }
+        val file = java.io.File(context.cacheDir.canonicalFile, "updates/$digest/$asset")
+        check(file.canonicalFile == file) { tr("Не удалось скачать обновление") }
+        return file
+    }
+
+    @Suppress("DEPRECATION")
+    private fun samePublisher(file: java.io.File, version: String): Boolean {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val local = pm.getPackageInfo(context.packageName, flags)
+        val apk = pm.getPackageArchiveInfo(file.path, flags) ?: return false
+        if (apk.packageName != context.packageName || apk.versionName != version) return false
+        // This distribution has a single current signer. Key rotation needs a separate reviewed migration.
+        if (Build.VERSION.SDK_INT >= 28) {
+            val signer = local.signingInfo?.apkContentsSigners?.singleOrNull() ?: return false
+            return apk.longVersionCode > local.longVersionCode && apk.signingInfo?.apkContentsSigners?.singleOrNull() == signer
+        }
+        val signer = local.signatures?.singleOrNull() ?: return false
+        return apk.versionCode > local.versionCode && apk.signatures?.singleOrNull() == signer
+    }
+
+    override suspend fun installUpdate(path: String, offer: app.ghostly.core.update.UpdateOffer) {
+        val file = updateTarget(offer.sha256, offer.size)
+        val message = tr("Не удалось запустить установку")
+        check(onScreen && updateResumed && offer.file == updateAsset && path == file.path) { message }
+        check(file.isFile && file.length() == offer.size && file.setReadOnly()) { message }
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                hash.update(buffer, 0, n)
+            }
+        }
+        val actual = hash.digest().joinToString("") { "%02x".format(it) }
+        check(actual == offer.sha256 && samePublisher(file, offer.version)) { message }
+        check(onScreen && updateResumed) { message }
+        val needsPermission = Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()
+        val intent = if (needsPermission) {
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        // Serialize the last visibility check and dispatch with MainActivity.onPause/onStop.
+        withContext(Dispatchers.Main.immediate) {
+            check(onScreen && updateResumed) { message }
+            context.startActivity(intent)
+        }
+        if (needsPermission) {
             throw IllegalStateException(tr("Разрешите Ghostly устанавливать приложения и нажмите «Обновить» ещё раз"))
         }
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.updates", java.io.File(path))
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
     }
 
     override suspend fun installedApps(): List<AppEntry> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
-        pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        pm.getInstalledApplications(0)
             .filter { it.packageName != context.packageName }
             .map { info ->
                 AppEntry(

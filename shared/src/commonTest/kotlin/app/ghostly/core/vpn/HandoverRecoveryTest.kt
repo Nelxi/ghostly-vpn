@@ -70,4 +70,25 @@ class HandoverRecoveryTest {
         assertEquals(REBIND, step(next))
         repeat(3) { assertEquals(NORMAL, step(next)) }
     }
+
+    @Test
+    fun failedDetourCanReturnToTheOriginalHandleWithoutAnUnknownSample() {
+        step(wifi, 1)
+        assertEquals(RETRY, step(mobile))
+        assertEquals(RETRY, step(wifi))
+        assertEquals(REBIND, step(wifi))
+        repeat(3) { assertEquals(NORMAL, step(wifi)) }
+    }
+
+    @Test
+    fun staleQueuedDecisionCannotConsumeTheOnlyRebind() {
+        val latest = wifi.copy(handle = 44)
+        step(wifi, 1)
+        assertEquals(RETRY, step(mobile))
+        assertEquals(REBIND, step(mobile))
+        guard.rebindSkipped()
+        assertEquals(RETRY, step(latest))
+        assertEquals(REBIND, step(latest))
+        repeat(3) { assertEquals(NORMAL, step(latest)) }
+    }
 }

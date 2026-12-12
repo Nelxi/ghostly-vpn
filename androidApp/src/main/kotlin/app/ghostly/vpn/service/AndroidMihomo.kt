@@ -62,6 +62,9 @@ object AndroidMihomo : MihomoCore {
     /** What the next "connected" broadcast belongs to. */
     private class Pending(val serverId: String, val profileId: String?, val controller: Int, val secret: String, val appPort: Int, val picks: List<MihomoPick>)
     @Volatile private var pending: Pending? = null
+    // Broadcasts and REST callbacks can outlive Stop or a replacement. Only the current start owns state.
+    private var sessionId: String? = null
+    private var attachJob: Job? = null
     private var trafficJob: Job? = null
     @Volatile private var version: String? = null
 
@@ -93,8 +96,12 @@ object AndroidMihomo : MihomoCore {
     }
 
     override suspend fun connect(server: Server, profile: Profile?, settings: AppSettings, stored: Map<String, String>): Unit = withContext(Dispatchers.IO) {
-        stopLocal()
-        mutableState.value = VpnState.Connecting
+        val session = java.util.UUID.randomUUID().toString()
+        synchronized(this@AndroidMihomo) {
+            stopLocal()
+            sessionId = session
+            mutableState.value = VpnState.Connecting
+        }
         try {
             val controller = freePort()
             val secret = randomSecret()
@@ -111,10 +118,11 @@ object AndroidMihomo : MihomoCore {
             plan.links?.let { File(dir, "providers").apply { mkdirs() }.resolve(MihomoConfigBuilder.LINKS_FILE).writeText(it) }
             File(dir, "config.yaml").writeText(JsonX.encodeToString(JsonObject.serializer(), plan.config))
             copyGeoData()
-            pending = Pending(server.id, profile?.id, controller, secret, appPort0, plan.picks)
+            val next = Pending(server.id, profile?.id, controller, secret, appPort0, plan.picks)
 
             val intent = Intent(app, MihomoVpnService::class.java)
                 .setAction(MihomoVpnService.ACTION_START)
+                .putExtra(MihomoVpnService.EXTRA_SESSION, session)
                 .putExtra(MihomoVpnService.EXTRA_NAME, server.name)
                 .putExtra(MihomoVpnService.EXTRA_SUBSCRIPTION, profile?.name)
                 .putExtra(MihomoVpnService.EXTRA_SUBSCRIPTION_LINE, Format.subscriptionLine(profile?.name, profile?.info, System.currentTimeMillis()))
@@ -126,51 +134,89 @@ object AndroidMihomo : MihomoCore {
                 .putExtra(MihomoVpnService.EXTRA_IPV6, settings.ipv6)
                 .putExtra(MihomoVpnService.EXTRA_SPLIT_MODE, settings.splitMode.name)
                 .putExtra(MihomoVpnService.EXTRA_SPLIT_APPS, settings.splitApps.toTypedArray())
-            ContextCompat.startForegroundService(app, intent)
-            watchStart()
-            Unit
+            // Permission may have changed during config or geo preparation. Never open a prompt here.
+            val prepared = android.net.VpnService.prepare(app) == null
+            synchronized(this@AndroidMihomo) {
+                if (sessionId != session) return@withContext
+                if (!prepared) {
+                    stopLocal()
+                    mutableState.value = VpnState.Failed(tr("Нет разрешения на VPN"), retryable = false)
+                    return@withContext
+                }
+                pending = next
+                ContextCompat.startForegroundService(app, intent)
+                watchStart(session)
+            }
         } catch (e: Exception) {
-            mutableState.value = VpnState.Failed("Mihomo: " + (e.message ?: tr("не удалось подготовить конфиг")))
+            synchronized(this@AndroidMihomo) {
+                if (sessionId != session) return@withContext
+                stopLocal()
+                mutableState.value = VpnState.Failed("Mihomo: " + (e.message ?: tr("не удалось подготовить конфиг")))
+            }
         }
     }
 
     override suspend fun disconnect() {
-        if (state.value == VpnState.Idle) return
-        mutableState.value = VpnState.Disconnecting
-        app.startService(Intent(app, MihomoVpnService::class.java).setAction(MihomoVpnService.ACTION_STOP))
+        synchronized(this) {
+            if (state.value == VpnState.Idle) return
+            // No service can acknowledge this session yet if Stop interrupted config preparation.
+            if (pending == null) {
+                stopLocal()
+                mutableState.value = VpnState.Idle
+            } else {
+                mutableState.value = VpnState.Disconnecting
+                attachJob?.cancel()
+            }
+            app.startService(Intent(app, MihomoVpnService::class.java).setAction(MihomoVpnService.ACTION_STOP))
+        }
     }
 
+    @Synchronized
     private fun onServiceState(intent: Intent) {
+        val p = pending ?: return
+        if (intent.getStringExtra(MihomoVpnService.EXTRA_SESSION) != sessionId) return
         when (intent.getStringExtra(MihomoVpnService.EXTRA_STATE)) {
             MihomoVpnService.STATE_CONNECTED -> {
-                val p = pending ?: return
-                scope.launch {
+                if (state.value != VpnState.Connecting || attachJob != null) return
+                attachJob = scope.launch {
                     val client = MihomoApi(p.controller, p.secret)
-                    client.log = { log("api: $it") }
-                    // The core answers once the config is applied; normally right away.
-                    var tries = 0
-                    while (!client.ready() && tries++ < 50) delay(100)
-                    log(if (tries >= 50) "controller NOT ready on 127.0.0.1:${p.controller} after ${tries * 100} ms" else "controller ready after ~${tries * 100} ms")
-                    val applied = client.applyPicks(p.picks)
-                    log("applyPicks(${p.picks.size}): " + (if (applied) "ok" else "FAILED") + " " + p.picks.joinToString { pk -> "${pk.group}→${pk.choice ?: "${pk.provider}#${pk.providerIndex}"}" })
-                    // What the core actually routes by now — the one line that settles "did it apply".
-                    log("groups now: " + client.groups().joinToString { g -> "${g.name}=${g.now}" })
-                    version = client.version()
-                    log("core version: $version")
-                    api = client
-                    appPort = p.appPort
-                    mutableTraffic.value = Traffic()
-                    mutableState.value = VpnState.Connected(System.currentTimeMillis(), p.serverId)
-                    startTraffic(client)
+                    var published = false
+                    try {
+                        client.log = { log("api: $it") }
+                        // The core answers once the config is applied; normally right away.
+                        var tries = 0
+                        while (!client.ready() && tries++ < 50) delay(100)
+                        log(if (tries >= 50) "controller NOT ready on 127.0.0.1:${p.controller} after ${tries * 100} ms" else "controller ready after ~${tries * 100} ms")
+                        if (!isActive) return@launch
+                        val applied = client.applyPicks(p.picks)
+                        if (!isActive) return@launch
+                        log("applyPicks(${p.picks.size}): " + (if (applied) "ok" else "FAILED") + " " + p.picks.joinToString { pk -> "${pk.group}→${pk.choice ?: "${pk.provider}#${pk.providerIndex}"}" })
+                        // What the core actually routes by now — the one line that settles "did it apply".
+                        log("groups now: " + client.groups().joinToString { g -> "${g.name}=${g.now}" })
+                        if (!isActive) return@launch
+                        val coreVersion = client.version()
+                        log("core version: $coreVersion")
+                        synchronized(this@AndroidMihomo) {
+                            if (!isActive || pending !== p || state.value != VpnState.Connecting) return@launch
+                            version = coreVersion
+                            api = client
+                            published = true
+                            appPort = p.appPort
+                            mutableTraffic.value = Traffic()
+                            mutableState.value = VpnState.Connected(System.currentTimeMillis(), p.serverId)
+                            startTraffic(client)
+                        }
+                    } finally {
+                        if (!published) client.close()
+                    }
                 }
             }
             MihomoVpnService.STATE_FAILED -> {
                 stopLocal()
-                mutableState.value = VpnState.Failed(intent.getStringExtra(MihomoVpnService.EXTRA_MESSAGE) ?: tr("Mihomo не запустился"))
+                mutableState.value = if (state.value == VpnState.Disconnecting) VpnState.Idle
+                    else VpnState.Failed(intent.getStringExtra(MihomoVpnService.EXTRA_MESSAGE) ?: tr("Mihomo не запустился"))
             }
             MihomoVpnService.STATE_IDLE -> {
-                // "Idle" of the session that was just replaced: a new connect is already under way.
-                if (state.value == VpnState.Connecting) return
                 stopLocal()
                 if (state.value !is VpnState.Failed) mutableState.value = VpnState.Idle
             }
@@ -186,7 +232,9 @@ object AndroidMihomo : MihomoCore {
                     client.traffic().collect { (up, down) ->
                         upTotal += up
                         downTotal += down
-                        mutableTraffic.value = Traffic(up, down, upTotal, downTotal)
+                        synchronized(this@AndroidMihomo) {
+                            if (api === client) mutableTraffic.value = Traffic(up, down, upTotal, downTotal)
+                        }
                     }
                 }
                 delay(1000)
@@ -197,11 +245,12 @@ object AndroidMihomo : MihomoCore {
     private var startWatch: kotlinx.coroutines.Job? = null
 
     /** The service lives in another process; if it never answers, don't sit on "connecting" forever. */
-    private fun watchStart() {
+    private fun watchStart(session: String) {
         startWatch?.cancel()
         startWatch = scope.launch {
             delay(START_TIMEOUT_MS)
-            if (state.value == VpnState.Connecting) {
+            synchronized(this@AndroidMihomo) {
+                if (sessionId != session || state.value != VpnState.Connecting) return@launch
                 log("no answer from the service in ${START_TIMEOUT_MS / 1000} s")
                 stopLocal()
                 mutableState.value = VpnState.Failed(tr("Mihomo не ответил — пробую ещё раз"))
@@ -212,6 +261,12 @@ object AndroidMihomo : MihomoCore {
     private const val START_TIMEOUT_MS = 30_000L
 
     private fun stopLocal() {
+        sessionId = null
+        pending = null
+        attachJob?.cancel()
+        attachJob = null
+        startWatch?.cancel()
+        startWatch = null
         trafficJob?.cancel()
         trafficJob = null
         api?.close()
@@ -220,8 +275,9 @@ object AndroidMihomo : MihomoCore {
         mutableTraffic.value = Traffic()
     }
 
-    /** Xray's geo files (already unpacked by [AndroidVpn]) are what mihomo reads in geodata mode. */
+    /** The app process shares Xray's unpacked geo files with mihomo. */
     private fun copyGeoData() {
+        AndroidVpn.ensureCore()
         val src = File(app.filesDir, "assets")
         val home = homeDir(app).apply { mkdirs() }
         for ((from, to) in listOf("geoip.dat" to "GeoIP.dat", "geosite.dat" to "GeoSite.dat")) {

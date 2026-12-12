@@ -27,12 +27,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import app.ghostly.core.mihomo.forCore
@@ -75,7 +80,7 @@ class GhostlyController(
     private val _profiles = MutableStateFlow(profileStore.loadOrRecover() ?: emptyList())
     /** Profiles for the chosen core only (see [app.ghostly.core.mihomo.visibleFor]). */
     val profiles: StateFlow<List<Profile>> by lazy {
-        kotlinx.coroutines.flow.combine(_profiles, _settings) { list, s -> list.mapNotNull { it.visibleFor(s.core) } }
+        kotlinx.coroutines.flow.combine(_profiles, profileCore) { list, core -> list.mapNotNull { it.visibleFor(core) } }
             .stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, visibleProfiles())
     }
 
@@ -83,6 +88,7 @@ class GhostlyController(
 
     private val _settings = MutableStateFlow(store.load(SETTINGS, AppSettings.serializer()) ?: AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+    private val profileCore = _settings.map { it.core }.distinctUntilChanged()
 
     /** The accent being dragged on the hue strip: shown live, saved once on release (null = none). */
     val accentPreview = MutableStateFlow<Long?>(null)
@@ -240,8 +246,7 @@ class GhostlyController(
         saveUi()
     }
 
-    fun installUpdate() {
-        val offer = updater.offer.value ?: return
+    fun installUpdate(offer: app.ghostly.core.update.UpdateOffer) {
         scope.launch(Dispatchers.IO) { updater.install(offer) }
     }
 
@@ -315,9 +320,10 @@ class GhostlyController(
     /** One measurement for the anonymous quality reports; only servers of a Ghostly subscription count. */
     private fun report(kind: String, server: Server?, ms: Long, method: String? = null, block: String? = null) {
         if (server == null || !_settings.value.qualityReports) return
-        val ours = profileOf(server.id)?.url?.let { app.ghostly.core.sub.GhostlyDomains.isOurs(it) } == true
-        if (!ours) return
-        quality.record(kind, server.name, server.protocol, ms, platform.networkType().name, _settings.value.core.name, method, block)
+        quality.record(kind, server.name, server.protocol, ms, _settings.value.core.name, method, block) {
+            val ours = profileOf(server.id)?.url?.let { app.ghostly.core.sub.GhostlyDomains.isOurs(it) } == true
+            if (ours) platform.networkType().name else null
+        }
     }
 
     init {
@@ -383,10 +389,10 @@ class GhostlyController(
                         askedAt = now
                         runCatching { updater.check() }.getOrNull()
                     }
-                    // Hands-off updates: fetch, verify SHA-256, install (desktop relaunches and reconnects).
-                    // Only when the installer can really be shown, and a bounded number of times per version.
-                    if (offer != null && s.autoInstallUpdates && platform.canAutoInstall() && updater.mayAutoDownload(offer.version)) {
-                        _events.emit(tr("Вышла Ghostly {0} — скачиваю и ставлю сама ♡", offer.version))
+                    // Android may prepare the file, but only a tap may open its installer.
+                    if (offer != null && s.autoInstallUpdates && platform.canAutoDownloadUpdate() && updater.mayAutoDownload(offer.version)) {
+                        _events.emit(if (platform.canAutoInstall()) tr("Вышла Ghostly {0} — скачиваю и ставлю сама ♡", offer.version)
+                            else tr("Вышло обновление"))
                         runCatching { updater.install(offer, auto = true) }
                     }
                 }
@@ -847,11 +853,14 @@ class GhostlyController(
 
     /** The visible profile a selector belongs to: by its groups for Clash profiles, the link profile otherwise. */
     private fun groupOwner(group: String): Profile? {
+        val all = visibleProfiles()
+        val selected = _selected.value
         // Same group names ("Авто", "Выбор") can exist in several subscriptions: the active one wins.
-        val visible = visibleProfiles().let { all -> listOfNotNull(activeProfile()) + all.filter { it.id != activeProfile()?.id } }
+        val active = activeOf(all, selected)
+        val visible = listOfNotNull(active) + all.filter { it.id != active?.id }
         visible.firstOrNull { p -> p.mihomo?.let { group in app.ghostly.core.mihomo.MihomoProfiles.groups(it).keys } == true }?.let { return it }
         val links = visible.filter { it.mihomo == null && it.servers.any { s -> s.link != null && s.config == null } }
-        return links.firstOrNull { p -> p.servers.any { it.id == _selected.value } } ?: links.firstOrNull()
+        return links.firstOrNull { p -> p.servers.any { it.id == selected } } ?: links.firstOrNull()
     }
 
     /**
@@ -860,22 +869,35 @@ class GhostlyController(
      */
     /** Selectors of every subscription (profile id → groups), so each one shows its own before it is active. */
     val staticMihomoGroupsByProfile: StateFlow<Map<String, List<app.ghostly.core.mihomo.ProxyGroupInfo>>> by lazy {
-        kotlinx.coroutines.flow.combine(profiles, _mihomoPicks, _selected, _pings, _settings) { list, picks, selected, pings, s ->
-            if (s.core != app.ghostly.core.model.CoreType.MIHOMO) emptyMap()
-            else list.associate { p -> p.id to staticGroups(p, picks[p.id] ?: emptyMap(), selected, pings) }.filterValues { it.isNotEmpty() }
+        kotlinx.coroutines.flow.combine(profiles, _mihomoPicks, _selected, _pings, profileCore) { list, picks, selected, pings, core ->
+            if (core != app.ghostly.core.model.CoreType.MIHOMO) emptyMap()
+            else {
+                // All link profiles share one template owner for this emission.
+                val owner by lazy(LazyThreadSafetyMode.NONE) {
+                    groupOwner(app.ghostly.core.mihomo.MihomoConfigBuilder.MAIN_GROUP)?.id
+                }
+                list.associate { p -> p.id to staticGroups(p, picks[p.id] ?: emptyMap(), selected, pings) { owner } }
+                    .filterValues { it.isNotEmpty() }
+            }
         }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyMap())
     }
 
     val staticMihomoGroups: StateFlow<List<app.ghostly.core.mihomo.ProxyGroupInfo>> by lazy {
-        kotlinx.coroutines.flow.combine(profiles, _mihomoPicks, _selected, _pings, _settings) { list, picks, selected, pings, s ->
+        kotlinx.coroutines.flow.combine(profiles, _mihomoPicks, _selected, _pings, profileCore) { list, picks, selected, pings, core ->
             // Only the active subscription runs on the core, so only its selectors are shown:
             // two Clash subscriptions must not glue their groups into one list.
-            if (s.core != app.ghostly.core.model.CoreType.MIHOMO) emptyList()
-            else activeOf(list, selected)?.let { p -> staticGroups(p, picks[p.id] ?: emptyMap(), selected, pings) }.orEmpty()
+            if (core != app.ghostly.core.model.CoreType.MIHOMO) emptyList()
+            else activeOf(list, selected)?.let { p ->
+                staticGroups(p, picks[p.id] ?: emptyMap(), selected, pings) {
+                    groupOwner(app.ghostly.core.mihomo.MihomoConfigBuilder.MAIN_GROUP)?.id
+                }
+            }.orEmpty()
         }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
     }
 
-    private fun staticGroups(profile: Profile, picks: Map<String, String>, selected: String?, pings: Map<String, Ping>): List<app.ghostly.core.mihomo.ProxyGroupInfo> {
+    private fun staticGroups(
+        profile: Profile, picks: Map<String, String>, selected: String?, pings: Map<String, Ping>, linkOwner: () -> String?,
+    ): List<app.ghostly.core.mihomo.ProxyGroupInfo> {
         val delays = profile.servers.mapNotNull { s -> pings[s.id]?.takeIf(Ping::ok)?.let { s.name to it.ms.toInt() } }.toMap()
         val provided = profile.mihomo
         if (provided != null) {
@@ -905,8 +927,7 @@ class GhostlyController(
         // Link profiles: the template's groups. Shown only for the profile the selection is in (they all look alike).
         val links = profile.servers.filter { it.link != null && it.config == null }.sortedBy { it.autoPriority }
         if (links.isEmpty()) return emptyList()
-        val owner = groupOwner(app.ghostly.core.mihomo.MihomoConfigBuilder.MAIN_GROUP)
-        if (owner?.id != profile.id) return emptyList()
+        if (linkOwner() != profile.id) return emptyList()
         val names = links.map { it.name }
         val auto = app.ghostly.core.mihomo.MihomoConfigBuilder.AUTO_GROUP
         val fallback = app.ghostly.core.mihomo.MihomoConfigBuilder.FALLBACK_GROUP
@@ -1272,10 +1293,12 @@ class GhostlyController(
     }
 
     /** Rebind the existing selection, not another server. The new session will cancel the old guard. */
-    private fun rebindRoute(server: Server, settings: AppSettings, current: () -> Boolean) {
-        scope.launch {
+    private suspend fun rebindRoute(server: Server, settings: AppSettings, current: () -> Boolean): Boolean {
+        val guard = currentCoroutineContext()
+        // The guard waits for the decision, but Connecting must not cancel an admitted start.
+        return scope.async {
             applier.inPlace {
-                if (!current()) return@inPlace
+                if (!guard.isActive || !current()) return@inPlace false
                 try {
                     startBackend(server, settings)
                 } catch (e: CancellationException) {
@@ -1283,8 +1306,9 @@ class GhostlyController(
                 } catch (e: Exception) {
                     _events.emit(e.message ?: tr("Не удалось переподключиться"))
                 }
+                true
             }
-        }
+        }.await()
     }
 
     private var guardJob: kotlinx.coroutines.Job? = null
@@ -1354,7 +1378,9 @@ class GhostlyController(
                     if (move != HandoverRecovery.Action.NORMAL && !checkPool) {
                         fails = 0
                         regularBack = 0
-                        if (move == HandoverRecovery.Action.REBIND) rebindRoute(cur, s, ::current)
+                        if (move == HandoverRecovery.Action.REBIND && !rebindRoute(cur, s, ::current)) {
+                            handover.rebindSkipped()
+                        }
                         kotlinx.coroutines.delay(FAST_GUARD_DELAY_MS)
                         continue
                     }
@@ -1726,6 +1752,7 @@ class GhostlyController(
         val before = _settings.value
         val after = transform(before)
         if (after == before) return
+        if (before.qualityReports != after.qualityReports) quality.setEnabled(after.qualityReports)
         _settings.value = after
         app.ghostly.core.vpn.Probe.method = after.pingMethodOf(after.core)
         store.save(SETTINGS, AppSettings.serializer(), after)

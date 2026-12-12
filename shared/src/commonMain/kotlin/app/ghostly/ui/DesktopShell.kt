@@ -66,6 +66,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.ghostly.core.GhostlyController
 import app.ghostly.core.vpn.VpnState
@@ -152,7 +153,8 @@ private fun Sidebar(controller: GhostlyController, tabs: List<Tab>, tab: Tab, on
         val indicatorY by animateDpAsState((NAV_ITEM_H + NAV_GAP) * index, Motion.bouncy())
         Box {
             Box(
-                Modifier.offset(y = indicatorY).fillMaxWidth().height(NAV_ITEM_H).clip(RoundedCornerShape(NAV_ITEM_H / 2))
+                Modifier.offset { IntOffset(0, indicatorY.roundToPx()) }
+                    .fillMaxWidth().height(NAV_ITEM_H).clip(RoundedCornerShape(NAV_ITEM_H / 2))
                     .background(androidx.compose.ui.graphics.lerp(Color.White.copy(alpha = 0.08f), c.accent.copy(alpha = 0.18f), c.lit)),
             )
             Column(verticalArrangement = Arrangement.spacedBy(NAV_GAP)) {

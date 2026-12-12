@@ -101,7 +101,6 @@ import app.ghostly.ui.theme.Ghost
 import app.ghostly.ui.theme.Motion
 import app.ghostly.ui.title
 import app.ghostly.ui.transportLabel
-import app.ghostly.ui.section
 import app.ghostly.ui.withoutLte
 import app.ghostly.i18n.tr
 
@@ -156,17 +155,19 @@ private fun ServersList(
     // One list, not two: rows already offered inside the mihomo groups don't repeat below (search still finds them).
     // Every subscription shows its own selectors under its header: the active one live from the
     // core when it runs, the others from their configs (a pick there makes that one active).
-    val activeId = (profiles.firstOrNull { p -> p.servers.any { it.id == selected } } ?: profiles.firstOrNull())?.id
+    val activeId = remember(profiles, selected) {
+        (profiles.firstOrNull { p -> p.servers.any { it.id == selected } } ?: profiles.firstOrNull())?.id
+    }
     var sort by rememberSaveable { mutableStateOf(Sort.LIST) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
     // Rows animate in once; after that (scrolling back, recycling) they just appear.
     val seen = remember { HashSet<String>() }
 
     fun matches(s: Server) = s.matchesQuery(query)
-    fun sorted(list: List<Server>): List<Server> = when (sort) {
+    fun sorted(list: List<Server>): List<Server> = if (list.size < 2) list else when (sort) {
         Sort.LIST -> list
-        Sort.NAME -> list.sortedBy { it.name.lowercase() }
-        Sort.PING -> list.sortedWith(compareBy({ !it.isAuto }, { pings[it.id]?.takeIf(Ping::ok)?.ms ?: Long.MAX_VALUE }))
+        Sort.NAME -> list.orderedByName()
+        Sort.PING -> list.orderedByPing(pings)
     }
     val pick: (Server) -> Unit = { s ->
         controller.haptic()
@@ -214,8 +215,10 @@ private fun ServersList(
             item { BestRow(best, pings[best.id]?.ms) { pick(best) } }
         }
 
-        val inGroups = if (query.isBlank()) (mihomoGroups + groupsByProfile.filterKeys { it != activeId }.values.flatten()).flatMap { it.members }.toSet() else emptySet()
-        val favs = profiles.flatMap { it.servers }.filter { it.id in favorites && matches(it) && it.name !in inGroups }
+        val favs = if (favorites.isEmpty()) emptyList() else {
+            val inGroups = if (query.isBlank()) (mihomoGroups + groupsByProfile.filterKeys { it != activeId }.values.flatten()).flatMap { it.members }.toSet() else emptySet()
+            profiles.asSequence().flatMap { it.servers }.filter { it.id in favorites && matches(it) && it.name !in inGroups }.toList()
+        }
         if (favs.isNotEmpty()) {
             item { GroupLabel(tr("Избранное"), Icons.Rounded.Star) }
             items(sorted(favs), key = { "fav:" + it.id }, contentType = { "server" }) { s ->
@@ -226,6 +229,13 @@ private fun ServersList(
 
         // The subscription in use comes first; the rest keep the order they were added in.
         profiles.sortedByDescending { it.id == activeId }.forEach { profile ->
+            item(key = "profile:" + profile.id) {
+                ProfileHeader(profile, profile.id in collapsed, profile.id in refreshing, controller) {
+                    collapsed = if (profile.id in collapsed) collapsed - profile.id else collapsed + profile.id
+                }
+            }
+            if (profile.id in collapsed) return@forEach
+
             val active = profile.id == activeId
             val groups = if (active) mihomoGroups else groupsByProfile[profile.id].orEmpty()
             val groupMembers = if (query.isBlank()) groups.flatMap { it.members }.toSet() else emptySet()
@@ -234,12 +244,7 @@ private fun ServersList(
             val testing = (if (active) liveTesting else emptySet()) +
                 groups.map { it.name }.filter { controller.groupTestKey(profile.id, it) in staticTesting }
             val list = sorted(otherServers.filter { matches(it) && it.name !in groupMembers })
-            item(key = "profile:" + profile.id) {
-                ProfileHeader(profile, profile.id in collapsed, profile.id in refreshing, controller) {
-                    collapsed = if (profile.id in collapsed) collapsed - profile.id else collapsed + profile.id
-                }
-            }
-            if (profile.id !in collapsed && query.isBlank()) {
+            if (query.isBlank()) {
                 val prefix = profile.id + "\u0000"
                 proxyGroups(
                     groups.withoutReserveRows(reserves.map { it.name }.toSet()), openGroups.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.toSet(), testing, listPad,
@@ -249,52 +254,42 @@ private fun ServersList(
                     scope = profile.id,
                 )
             }
-            if (profile.id !in collapsed) {
-                // Several countries in one list: consecutive servers of a country get one header with the
-                // flag and the country's name, and the rows show the protocol instead of repeating the flag.
-                // Sorting by ping mixes countries, so there the flags stay on the rows.
-                // A country comes as two sections: its regular servers, then its «LTE» group (white lists).
-                val byCountry = sort != Sort.PING && list.mapNotNull { it.section() }.distinct().size > 1
-                // One section per country and kind (order of first appearance; the provider's order inside
-                // it), so a torrent server at the end doesn't split "Финляндия" into two sections.
-                val rows = if (byCountry) {
-                    val order = list.mapNotNull { it.countryFlag() }.distinct()
-                    list.sortedWith(compareBy({ srv -> srv.countryFlag()?.let { order.indexOf(it) } ?: -1 }, Server::isWhitelist))
-                } else list
-                val sections = rows.map { it.section() }
-                rows.forEachIndexed { i, s ->
-                    val section = sections[i]
-                    if (byCountry && section != null && (i == 0 || sections[i - 1] != section)) {
-                        item(key = "country:${profile.id}:${section.flag}:${section.lte}", contentType = "country") {
-                            CountryHeader(section, Modifier.animateItem())
-                        }
-                    }
-                    item(key = s.id, contentType = "server") {
-                        val animate = remember(s.id) { seen.add(s.id) && i < 12 }
-                        val ping by remember(s.id) { derivedStateOf { pings[s.id] } }
-                        ServerRow(
-                            s, s.id == selected, ping, s.id in pinging, s.id in favorites, controller, Modifier.appear(i, enabled = animate).animateItem(),
-                            showFlag = !(byCountry && section != null), underLte = byCountry && section?.lte == true,
-                        ) { pick(s) }
+            var start = 0
+            list.countryBlocks(grouped = sort != Sort.PING).forEach { block ->
+                val section = block.section
+                if (section != null) {
+                    item(key = "country:${profile.id}:${section.flag}:${section.lte}", contentType = "country") {
+                        CountryHeader(section, Modifier.animateItem())
                     }
                 }
-                if (reserveCountries.isNotEmpty()) {
-                    item(key = "reserves:" + profile.id, contentType = "section") {
-                        GroupLabel(tr("Публичные резервы"), Icons.Rounded.WarningAmber, Modifier.animateItem())
+                val offset = start
+                start += block.servers.size
+                itemsIndexed(block.servers, key = { _, s -> s.id }, contentType = { _, _ -> "server" }) { index, s ->
+                    val i = offset + index
+                    val animate = remember(s.id) { seen.add(s.id) && i < 12 }
+                    val ping by remember(s.id) { derivedStateOf { pings[s.id] } }
+                    ServerRow(
+                        s, s.id == selected, ping, s.id in pinging, s.id in favorites, controller, Modifier.appear(i, enabled = animate).animateItem(),
+                        showFlag = section == null, underLte = section?.lte == true,
+                    ) { pick(s) }
+                }
+            }
+            if (reserveCountries.isNotEmpty()) {
+                item(key = "reserves:" + profile.id, contentType = "section") {
+                    GroupLabel(tr("Публичные резервы"), Icons.Rounded.WarningAmber, Modifier.animateItem())
+                }
+                reserveCountries.forEach { (flag, servers) ->
+                    if (flag != null) {
+                        item(key = "reserve-country:" + profile.id + ":" + flag, contentType = "country") {
+                            CountryHeader(app.ghostly.ui.ServerSection(flag, lte = false), Modifier.animateItem())
+                        }
                     }
-                    reserveCountries.forEach { (flag, servers) ->
-                        if (flag != null) {
-                            item(key = "reserve-country:" + profile.id + ":" + flag, contentType = "country") {
-                                CountryHeader(app.ghostly.ui.ServerSection(flag, lte = false), Modifier.animateItem())
-                            }
-                        }
-                        items(servers, key = { it.id }, contentType = { "server" }) { s ->
-                            val ping by remember(s.id) { derivedStateOf { pings[s.id] } }
-                            ServerRow(
-                                s, s.id == selected, ping, s.id in pinging, s.id in favorites, controller,
-                                Modifier.animateItem(), showFlag = false,
-                            ) { pick(s) }
-                        }
+                    items(servers, key = { it.id }, contentType = { "server" }) { s ->
+                        val ping by remember(s.id) { derivedStateOf { pings[s.id] } }
+                        ServerRow(
+                            s, s.id == selected, ping, s.id in pinging, s.id in favorites, controller,
+                            Modifier.animateItem(), showFlag = false,
+                        ) { pick(s) }
                     }
                 }
             }

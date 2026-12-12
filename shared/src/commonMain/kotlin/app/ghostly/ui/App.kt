@@ -648,7 +648,8 @@ internal fun Modifier.travel(scope: androidx.compose.animation.AnimatedVisibilit
         }
         scaleX = zoom
         scaleY = zoom
-        renderEffect = if (blur > 0.5f) androidx.compose.ui.graphics.BlurEffect(blur, blur, androidx.compose.ui.graphics.TileMode.Decal) else null
+        // The fade and the camera settle at different times. A fully transparent face needs no filter.
+        renderEffect = if (alpha > 0f && blur > 0.5f) androidx.compose.ui.graphics.BlurEffect(blur, blur, androidx.compose.ui.graphics.TileMode.Decal) else null
     }
 }
 
