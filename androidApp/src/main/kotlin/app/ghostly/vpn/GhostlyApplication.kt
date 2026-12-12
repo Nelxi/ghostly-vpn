@@ -369,7 +369,9 @@ class AndroidPlatform(private val context: Context) : PlatformInfo {
 
     override fun networkType() = probeNetwork().type
 
-    override fun probeNetwork() = context.physicalNetwork()
+    override fun probeNetwork() = context.physicalNetwork().network
+
+    override fun handoverLink() = context.physicalNetwork()
 
     override fun updateNetworkType(): app.ghostly.core.vpn.NetType = runCatching {
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java)

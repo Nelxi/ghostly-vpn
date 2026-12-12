@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import app.ghostly.i18n.tr
 
@@ -71,6 +72,9 @@ class Updater(
         expectSuccess = false
     }
 
+    private val decisions = Mutex()
+    private val selection = ManifestSelection()
+
     private val _offer = MutableStateFlow<UpdateOffer?>(null)
     val offer: StateFlow<UpdateOffer?> = _offer.asStateFlow()
 
@@ -88,7 +92,7 @@ class Updater(
             return null
         }
         // Ask every mirror at once and trust the newest answer: a CDN edge can hold a stale manifest.
-        val manifest = kotlinx.coroutines.coroutineScope {
+        val manifests = kotlinx.coroutines.coroutineScope {
             MANIFESTS.map { url ->
                 async {
                     runCatching {
@@ -100,16 +104,31 @@ class Updater(
                         if (r.status.isSuccess()) JsonX.decodeFromString(ReleaseManifest.serializer(), r.bodyAsText()) else null
                     }.getOrNull()
                 }
-            }.awaitAll().filterNotNull().maxWithOrNull { a, b -> compareVersions(a.version, b.version) }
-        } ?: run {
+            }.awaitAll().filterNotNull()
+        }
+        if (manifests.isEmpty()) {
             _lastCheck.value = tr("{0}: сервер обновлений недоступен", stamp())
             return null
         }
-        val file = manifest.files[asset] ?: run {
-            _lastCheck.value = tr("{0}: в версии {1} нет файла {2}", stamp(), manifest.version, asset)
-            return null
+        return decisions.withLock { consider(asset, manifests, force) }
+    }
+
+    /** Called under decisions after all replies, so manual and automatic checks share one policy. */
+    internal fun consider(asset: String, manifests: List<ReleaseManifest>, force: Boolean = false): UpdateOffer? {
+        val candidate = when (val choice = selection.decide(asset, manifests)) {
+            is ManifestDecision.Accepted -> choice.candidate
+            is ManifestDecision.Missing -> {
+                _offer.value = null
+                _lastCheck.value = tr("{0}: в версии {1} нет файла {2}", stamp(), choice.release, asset)
+                return null
+            }
+            ManifestDecision.Conflict -> {
+                _offer.value = null
+                _lastCheck.value = tr("{0}: данные обновления расходятся. Установка приостановлена", stamp())
+                return null
+            }
         }
-        val latest = file.version ?: manifest.version
+        val latest = candidate.version
         _lastCheck.value = tr("{0}: на сервере {1}, у тебя {2}", stamp(), latest, platform.appVersion) +
             if (compareVersions(latest, platform.appVersion) > 0) tr(" — есть обновление") else tr(" — всё свежее")
         val newer = compareVersions(latest, platform.appVersion) > 0
@@ -117,7 +136,7 @@ class Updater(
         // still pending it stays, so a failed install is retried without downloading it again.
         if (!newer) clearObsoleteDownload()
         // offer.version also picks the download folder (/dl/<version>/, GitHub v<version>): a reused file lives in its own.
-        val offer = if (newer && (force || !isDismissed(latest))) UpdateOffer(latest, asset, file.sha256, file.size, file.notes) else null
+        val offer = if (newer && (force || !isDismissed(latest))) candidate else null
         _offer.value = offer
         return offer
     }
@@ -181,6 +200,7 @@ class Updater(
      * the platform still allows it once the file is ready, and the try is counted.
      */
     suspend fun install(offer: UpdateOffer, auto: Boolean = false) {
+        if (_offer.value != offer || compareVersions(offer.version, platform.appVersion) <= 0) return
         if (auto && !mayAutoDownload(offer.version)) return
         if (!busy.tryLock()) return
         if (!auto) pausedVersion = null
@@ -218,18 +238,25 @@ class Updater(
                 _step.value = UpdateStep.Idle
                 return
             }
-            _step.value = UpdateStep.Installing
-            val before = lastTry()
-            val autoTries = before?.takeIf { it.version == offer.version }?.count ?: 0
-            // Written down before the hand-over: the desktop app quits inside installUpdate.
-            saveTry(InstallTry(offer.version, autoTries + if (auto) 1 else 0, nowMs()))
-            try {
-                platform.installUpdate(path)
-                handedOver = true
-            } catch (e: Exception) {
-                // The installer never started (no permission yet, nothing to show it): not a try.
-                saveTry(before)
-                _step.value = UpdateStep.Failed(e.message ?: tr("Не удалось запустить установку"))
+            // A second manifest check may have revoked this offer while it was downloading.
+            decisions.withLock {
+                if (_offer.value != offer) {
+                    _step.value = UpdateStep.Idle
+                    return
+                }
+                _step.value = UpdateStep.Installing
+                val before = lastTry()
+                val autoTries = before?.takeIf { it.version == offer.version }?.count ?: 0
+                // Written down before the hand-over: the desktop app quits inside installUpdate.
+                saveTry(InstallTry(offer.version, autoTries + if (auto) 1 else 0, nowMs()))
+                try {
+                    platform.installUpdate(path)
+                    handedOver = true
+                } catch (e: Exception) {
+                    // The installer never started (no permission yet, nothing to show it): not a try.
+                    saveTry(before)
+                    _step.value = UpdateStep.Failed(e.message ?: tr("Не удалось запустить установку"))
+                }
             }
         } finally {
             downloadingVersion = null

@@ -65,12 +65,104 @@ class UpdaterTest {
         var now = 1_800_000_000_000L
         var networkAllowed = true
         val updater = Updater(platform, lastTry = { stored }, saveTry = { stored = it }, nowMs = { now }, autoDownloadAllowed = { networkAllowed }) { false }
-        val offer = UpdateOffer("1.1.0", "Ghostly-Android.apk", "00", 10)
+        val asset = "Ghostly-Android.apk"
+        val manifest = ReleaseManifest("1.1.0", mapOf(asset to ReleaseFile(10, "a".repeat(64))))
+        val offer = checkNotNull(updater.consider(asset, listOf(manifest)))
 
         /** One turn of the background loop, as GhostlyController does it. */
         suspend fun tick() {
             if (platform.canAutoInstall() && updater.mayAutoInstall(offer.version)) updater.install(offer, auto = true)
         }
+    }
+
+    private fun release(
+        version: String = "1.1.0",
+        file: String? = null,
+        digest: String = "a".repeat(64),
+        size: Long = 10,
+    ) = ReleaseManifest(version, mapOf("Ghostly-Android.apk" to ReleaseFile(size, digest, file)))
+
+    @Test
+    fun tiedReleasesChooseNewestFileInEitherOrderAndKeepOneMetadataRecord() {
+        val stale = release(file = "1.0.5", digest = "b".repeat(64), size = 8)
+        val current = release(file = "1.1.0")
+        for (pair in listOf(listOf(stale, current), listOf(current, stale))) {
+            val result = ManifestSelection().decide("Ghostly-Android.apk", pair)
+            assertEquals(UpdateOffer("1.1.0", "Ghostly-Android.apk", "a".repeat(64), 10), assertIs<ManifestDecision.Accepted>(result).candidate)
+        }
+    }
+
+    @Test
+    fun versionedFilesMayBeReusedAndLegacyEntriesStillUseReleaseVersion() {
+        val selector = ManifestSelection()
+        val asset = "Ghostly-Android.apk"
+        val first = assertIs<ManifestDecision.Accepted>(selector.decide(asset, listOf(release(size = 0))))
+        val reused = release(version = "1.2.0", file = "1.1.0", digest = "A".repeat(64))
+        val next = assertIs<ManifestDecision.Accepted>(selector.decide(asset, listOf(release(), reused)))
+        assertEquals(first.candidate.copy(size = 10), next.candidate)
+        val missing = ReleaseManifest("1.3.0")
+        assertIs<ManifestDecision.Missing>(selector.decide(asset, listOf(reused, missing)))
+        assertIs<ManifestDecision.Accepted>(ManifestSelection().decide(asset, listOf(missing, release(version = "1.3.0"))))
+    }
+
+    @Test
+    fun conflictCannotBeClearedBySourceOrderManualCheckOrLossOfOneSource() {
+        val good = release()
+        val bad = release(digest = "f".repeat(64))
+        val asset = "Ghostly-Android.apk"
+        for (pair in listOf(listOf(bad, good), listOf(good, bad))) {
+            val selector = ManifestSelection()
+            assertIs<ManifestDecision.Conflict>(selector.decide(asset, pair))
+            assertIs<ManifestDecision.Conflict>(selector.decide(asset, listOf(good)))
+            assertIs<ManifestDecision.Conflict>(selector.decide(asset, listOf(release("1.0.5"))))
+            assertIs<ManifestDecision.Accepted>(selector.decide(asset, listOf(good, good)))
+            assertIs<ManifestDecision.Conflict>(selector.decide(asset, listOf(bad, bad)))
+            assertIs<ManifestDecision.Accepted>(selector.decide(asset, listOf(release("1.2.0"))))
+        }
+        val rig = Rig()
+        assertNull(rig.updater.consider(asset, listOf(good, bad), force = true))
+        assertNull(rig.updater.offer.value)
+        assertTrue(rig.updater.lastCheck.value.orEmpty().isNotBlank())
+    }
+
+    @Test
+    fun invalidFutureAndContradictoryMetadataAreNotOffers() {
+        val asset = "Ghostly-Android.apk"
+        val invalid = listOf(release(file = "1.2.0"), release(size = -1), release(digest = "0"),
+            release(digest = "g".repeat(64)), release(file = "0.1.0/other"), release(version = "1.1.0-extra"))
+        for (entry in invalid) assertIs<ManifestDecision.Conflict>(ManifestSelection().decide(asset, listOf(entry)))
+        for (other in listOf(release(size = 12), release("1.2.0", "1.1.0", digest = "b".repeat(64)))) {
+            assertIs<ManifestDecision.Conflict>(ManifestSelection().decide(asset, listOf(release(), other)))
+        }
+    }
+
+    @Test
+    fun previousFileCannotBeDowngradedOrLaunchedAfterRevocation() = runTest {
+        val rig = Rig()
+        val current = release("1.2.0")
+        val offer = checkNotNull(rig.updater.consider(rig.asset, listOf(current)))
+        rig.updater.install(rig.offer)
+        assertEquals(0, rig.platform.downloads)
+        assertNull(rig.updater.consider(rig.asset, listOf(rig.manifest), force = true))
+        rig.updater.install(offer, auto = true)
+        assertEquals(0, rig.platform.downloads)
+        assertNull(Updater(FakePlatform()) { false }.consider(rig.asset, listOf(release("1.0.0")), force = true))
+    }
+
+    @Test
+    fun conflictDuringDownloadStopsHandOverEvenWhenForceIsTrue() = runTest {
+        val rig = Rig()
+        val gate = CompletableDeferred<Unit>()
+        rig.platform.download = { gate.await() }
+        val job = launch { rig.updater.install(rig.offer) }
+        runCurrent()
+        assertEquals(1, rig.platform.downloads)
+        assertNull(rig.updater.consider(rig.asset, listOf(rig.manifest, release(digest = "f".repeat(64))), true))
+        gate.complete(Unit)
+        job.join()
+        assertNull(rig.stored)
+        assertEquals(0, rig.platform.launches)
+        assertEquals(UpdateStep.Idle, rig.updater.step.value)
     }
 
     private val hour = 3600_000L

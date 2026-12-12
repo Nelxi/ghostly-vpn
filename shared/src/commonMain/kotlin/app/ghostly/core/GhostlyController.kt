@@ -11,6 +11,7 @@ import app.ghostly.core.model.Server
 import app.ghostly.core.store.FileStore
 import app.ghostly.core.sub.SubscriptionClient
 import app.ghostly.core.sub.SubscriptionParser
+import app.ghostly.core.vpn.HandoverRecovery
 import app.ghostly.core.vpn.NetMode
 import app.ghostly.core.vpn.NetProbe
 import app.ghostly.core.vpn.NetProbeCache
@@ -246,8 +247,16 @@ class GhostlyController(
 
     fun checkUpdates(manual: Boolean) {
         scope.launch(Dispatchers.IO) {
-            val offer = runCatching { updater.check(force = manual) }.getOrNull()
-            if (manual) _events.emit(offer?.let { tr("Вышла версия {0} — можно обновиться", it.version) } ?: tr("У тебя последняя версия ♡"))
+            val result = runCatching { updater.check(force = manual) }
+            if (manual) {
+                val message = result.fold(
+                    onSuccess = { offer ->
+                        offer?.let { tr("Вышла версия {0} — можно обновиться", it.version) } ?: updater.lastCheck.value
+                    },
+                    onFailure = { if (it is CancellationException) throw it else null },
+                )
+                _events.emit(message ?: tr("Не удалось проверить обновления"))
+            }
         }
     }
 
@@ -261,7 +270,7 @@ class GhostlyController(
     val state: StateFlow<VpnState> get() = backend.state
 
     private var failoverAttempts = 0
-    private var userWantsConnection = false
+    @kotlin.concurrent.Volatile private var userWantsConnection = false
 
     /** Servers that stopped working lately: id → when (see [app.ghostly.core.vpn.Failover]). */
     private val failedAt = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -289,10 +298,12 @@ class GhostlyController(
         applier.connectSnapshot({
             val settings = _settings.value
             (server.id to tunnelAffecting(settings)) to settings
-        }) { settings ->
-            connectStarted = server to now()
-            backend.connect(server, settings)
-        }
+        }) { settings -> startBackend(server, settings) }
+
+    private suspend fun startBackend(server: Server, settings: AppSettings) {
+        connectStarted = server to now()
+        backend.connect(server, settings)
+    }
 
     /** The connect in progress and when it began: its outcome goes into the quality reports. */
     private var connectStarted: Pair<Server, Long>? = null
@@ -420,6 +431,8 @@ class GhostlyController(
 
     // ------------------------------------------------------------------ import
 
+    private val firstImports = app.ghostly.core.sub.FirstImports()
+
     /**
      * Accepts anything a user might paste or scan: a subscription URL, share links (one or many),
      * base64 blobs, a JSON config, or deep links (ghostly://, happ://add/, incy://, v2rayng://install-sub?url=).
@@ -436,7 +449,7 @@ class GhostlyController(
         }
         scope.launch(Dispatchers.IO) {
             val ok = runCatching { importInternal(raw.trim()) }
-                .onFailure { _events.emit(tr("Не получилось добавить: {0}", app.ghostly.core.sub.FetchErrors.describe(it))) }
+                .onFailure { if (it !is CancellationException) _events.emit(tr("Не получилось добавить: {0}", app.ghostly.core.sub.FetchErrors.describe(it))) }
                 .getOrDefault(false)
             onDone(ok)
         }
@@ -455,11 +468,11 @@ class GhostlyController(
         }
         unwrapDeepLink(text)?.let { return importInternal(it) }
 
-        if (text.startsWith("http://", true) || text.startsWith("https://", true)) {
-            val url = text.lineSequence().first().trim()
+        val isSubscription = text.startsWith("http://", true) || text.startsWith("https://", true)
+        if (isSubscription) return firstImports.run(text.lineSequence().first().trim()) { url ->
             _profiles.value.firstOrNull { it.url == url }?.let {
                 refresh(it.id)
-                return true
+                return@run true
             }
             val id = newId()
             _refreshing.update { it + id }
@@ -488,7 +501,7 @@ class GhostlyController(
                 markOnboarded()
                 _events.emit(tr("Подписка «{0}» добавлена · {1}", profile.name, serverCount(profile.servers.size)))
                 pingAll(profile.id)
-                return true
+                true
             } finally {
                 _refreshing.update { it - id }
             }
@@ -1258,6 +1271,22 @@ class GhostlyController(
         return true
     }
 
+    /** Rebind the existing selection, not another server. The new session will cancel the old guard. */
+    private fun rebindRoute(server: Server, settings: AppSettings, current: () -> Boolean) {
+        scope.launch {
+            applier.inPlace {
+                if (!current()) return@inPlace
+                try {
+                    startBackend(server, settings)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _events.emit(e.message ?: tr("Не удалось переподключиться"))
+                }
+            }
+        }
+    }
+
     private var guardJob: kotlinx.coroutines.Job? = null
 
     private fun stopGuard() {
@@ -1285,6 +1314,7 @@ class GhostlyController(
             var fails = 0
             var regularBack = 0
             var offlineSaid = false
+            val handover = HandoverRecovery()
             // First check almost immediately: the tunnel needs a moment, but 12 s of silence made the
             // guard notice a blocked network much later than it had to.
             kotlinx.coroutines.delay(FIRST_GUARD_DELAY_MS)
@@ -1296,7 +1326,9 @@ class GhostlyController(
                 val startup = first && s.autoFailover && RouteRecovery.eligible(backend.state.value, cur, failoverAttempts)
                 first = false
                 if ((s.smartGuard || startup) && cur != null) {
-                    val net = platform.networkType()
+                    // A mihomo selector can change in place without replacing the session's serverId.
+                    val link = if (s.smartGuard && s.autoReconnect && cur.id == session.serverId) platform.handoverLink() else null
+                    val net = link?.network?.type ?: platform.networkType()
                     val netChanged = lastNet != null && net != lastNet
                     lastNet = net
                     if (netChanged) {
@@ -1305,7 +1337,27 @@ class GhostlyController(
                         offlineSaid = false
                     }
                     val ms = routeHealth(s, cur)
+                    // Never bind a traffic result to a path or selection that replaced it during the probe.
+                    fun current() = userWantsConnection && backend.state.value == session && session.serverId == cur.id &&
+                        selectedServer() == cur && _settings.value == s &&
+                        (link == null || platform.handoverLink() == link)
+                    if (link != null && !current()) {
+                        handover.invalidateSample()
+                        kotlinx.coroutines.delay(FAST_GUARD_DELAY_MS)
+                        continue
+                    }
                     if (ms > 0) failoverAttempts = 0
+                    val move = handover.observe(link, ms)
+                    // Do not defer the existing first-failure switch to an available LTE pool.
+                    val checkPool = move == HandoverRecovery.Action.RETRY && !cur.isAuto && !cur.isWhitelist &&
+                        s.saveWhitelist && canProbeNet() && hasWhitelistServers()
+                    if (move != HandoverRecovery.Action.NORMAL && !checkPool) {
+                        fails = 0
+                        regularBack = 0
+                        if (move == HandoverRecovery.Action.REBIND) rebindRoute(cur, s, ::current)
+                        kotlinx.coroutines.delay(FAST_GUARD_DELAY_MS)
+                        continue
+                    }
                     if (startup && RouteRecovery.failed(ms) && recoverStartup(session, cur, net, s)) {
                         kotlinx.coroutines.delay(FAST_GUARD_DELAY_MS)
                         continue

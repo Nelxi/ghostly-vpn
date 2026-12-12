@@ -296,7 +296,7 @@ fun GhostlyApp(controller: GhostlyController) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth >= 900.dp
                 when {
-                    // Nothing added yet and «Купить подписку» / a trial asked: the cabinet as a page of its own.
+                    // Nothing added yet and an account or a trial requested: the cabinet as a page of its own.
                     !onboarded && cabinetOverlay -> {
                         androidx.compose.ui.backhandler.BackHandler { cabinetOverlay = false }
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -310,7 +310,7 @@ fun GhostlyApp(controller: GhostlyController) {
                             }
                         }
                     }
-                    !onboarded -> Onboarding(controller, onAdd = { addOpen = true }, onBuy = { controller.openAccount("renew") })
+                    !onboarded -> Onboarding(controller, onAdd = { addOpen = true }, onAccount = { controller.openAccount() })
                     wide -> DesktopShell(controller, tabs, tab, { tab = it }, onAdd = { addOpen = true })
                     else -> {
                         val pad = PaddingValues(top = insets.calculateTopPadding() + 8.dp, bottom = insets.calculateBottomPadding() + 96.dp)
@@ -736,7 +736,7 @@ private fun TabBar(tabs: List<Tab>, selected: Tab, onSelect: (Tab) -> Unit, modi
 // ---------------------------------------------------------------------------- onboarding
 
 @Composable
-private fun Onboarding(controller: GhostlyController, onAdd: () -> Unit, onBuy: () -> Unit) {
+private fun Onboarding(controller: GhostlyController, onAdd: () -> Unit, onAccount: () -> Unit) {
     val c = Ghost.colors
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val sky = (maxHeight * 0.46f).coerceIn(230.dp, 440.dp)
@@ -764,7 +764,7 @@ private fun Onboarding(controller: GhostlyController, onAdd: () -> Unit, onBuy: 
                     controller.import(controller.platform.readClipboard().orEmpty())
                 }, Modifier.fillMaxWidth(), Icons.Rounded.ContentPaste)
                 SoftButton(tr("Другие способы"), onAdd, Modifier.fillMaxWidth(), Icons.Rounded.QrCodeScanner)
-                SoftButton(tr("Купить подписку"), onBuy, Modifier.fillMaxWidth(), Icons.Rounded.ShoppingBag, tint = c.accent)
+                SoftButton(tr("Получить подписку"), onAccount, Modifier.fillMaxWidth(), Icons.Rounded.AccountCircle, tint = c.accent)
             }
             Spacer(Modifier.height(20.dp))
             Text(tr("Подходит любая подписка VLESS / VMess / Trojan / Shadowsocks / Hysteria2"), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
