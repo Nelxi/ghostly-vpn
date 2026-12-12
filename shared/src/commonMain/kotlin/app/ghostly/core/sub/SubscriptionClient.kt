@@ -1,5 +1,6 @@
 package app.ghostly.core.sub
 
+import app.ghostly.core.sub.RefreshDiagnostics.Path
 import app.ghostly.core.vpn.PlatformInfo
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -15,10 +16,14 @@ import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import app.ghostly.i18n.tr
 
-class SubscriptionException(message: String, val definitive: Boolean = false) : Exception(message)
+class SubscriptionException(
+    message: String,
+    val definitive: Boolean = false,
+    internal val summary: String? = null,
+) : Exception(message)
 
 /**
  * Fetches subscriptions faster and more reliably than a plain GET:
@@ -26,6 +31,20 @@ class SubscriptionException(message: String, val definitive: Boolean = false) : 
  * through the tunnel race each other (staggered, happy-eyeballs style). The first good answer wins.
  */
 class SubscriptionClient(private val platform: PlatformInfo) {
+
+    /** Process-local, last completed fetch only. Never persisted, logged or sent to the server. */
+    @kotlin.concurrent.Volatile
+    internal var lastRefresh: RefreshDiagnostics? = null
+        private set
+
+    private suspend fun <T> observedRefresh(block: suspend (RefreshTrace) -> T): T = coroutineScope {
+        val trace = RefreshTrace()
+        try {
+            block(trace)
+        } finally {
+            lastRefresh = trace.snapshot(isActive)
+        }
+    }
 
     private fun newClient(socksPort: Int? = null) = HttpClient {
         configure()
@@ -87,25 +106,24 @@ class SubscriptionClient(private val platform: PlatformInfo) {
         tunnelPort: Int? = null,
         mihomo: Boolean = false,
         nodeHosts: List<String> = emptyList(),
-    ): ParsedSubscription = coroutineScope {
-        data class Attempt(val url: String, val client: HttpClient, val delayMs: Long)
+    ): ParsedSubscription = observedRefresh { trace ->
+        data class Attempt(val url: String, val client: HttpClient, val delayMs: Long, val path: Path)
         // A pasted link on the previous domain is asked on the current one: the old name is never contacted.
         val url = if (GhostlyDomains.isLegacy(link)) GhostlyDomains.current(link) else link
         val mirrors = mirrorsOf(url)
         val attempts = buildList {
-            add(Attempt(url, direct, 0))
-            tunnelPort?.let { add(Attempt(url, viaTunnel(it), 250)) }
+            add(Attempt(url, direct, 0, Path.PRIMARY))
+            tunnelPort?.let { add(Attempt(url, viaTunnel(it), 250, Path.PRIMARY_TUNNEL)) }
             mirrors.forEachIndexed { i, m ->
-                add(Attempt(m, direct, 900L + i * 600))
-                if (tunnelPort != null) add(Attempt(m, viaTunnel(tunnelPort), 1200L + i * 600))
+                add(Attempt(m, direct, 900L + i * 600, Path.MIRROR))
+                if (tunnelPort != null) add(Attempt(m, viaTunnel(tunnelPort), 1200L + i * 600, Path.MIRROR_TUNNEL))
             }
             GhostlyDomains.doorsOf(url, nodeHosts).forEachIndexed { i, (u, address) ->
-                door(GhostlyDomains.hostOf(u), address)?.let { add(Attempt(u, it, DOOR_DELAY_MS + i * 300)) }
+                door(GhostlyDomains.hostOf(u), address)?.let { add(Attempt(u, it, DOOR_DELAY_MS + i * 300, Path.PINNED)) }
             }
         }
-        val answer = raceSubscription(attempts.map { a ->
-            suspend {
-                delay(a.delayMs)
+        val answer = trace.race(attempts.map { a ->
+            trace.attempt(a.path, a.delayMs) {
                 fetchOnce(a.client, a.url, idPrefix, if (mihomo) mihomoUserAgent else userAgent)
             }
         })
@@ -136,9 +154,9 @@ class SubscriptionClient(private val platform: PlatformInfo) {
         }
         val body = response.bodyAsText()
         if (!response.status.isSuccess()) {
-            val hint = body.lineSequence().map { it.trim().removePrefix("#").trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("<") }
+            // Error bodies can echo the subscription URL, credentials or a challenge.
             throw SubscriptionException(
-                "HTTP ${response.status.value}" + (hint?.let { ": ${it.take(160)}" } ?: ""),
+                "HTTP ${response.status.value}",
                 definitive = response.status.value in 400..499,
             )
         }

@@ -1,5 +1,6 @@
 package app.ghostly.core
 
+import app.ghostly.core.sub.FetchErrors
 import app.ghostly.core.sub.SubscriptionException
 import app.ghostly.core.sub.SubscriptionParser
 import app.ghostly.core.sub.raceSubscription
@@ -73,5 +74,79 @@ class SubscriptionRaceTest {
         ))
         assertEquals(1, answer.index)
         assertEquals(setOf(0), answer.failed)
+    }
+
+    @Test
+    fun unusableResponseAndGatewayTimeoutAreBothVisibleInEitherOrder() = runTest {
+        val results = listOf(0L, 20L).map { first ->
+            val failure = assertFailsWith<SubscriptionException> {
+                raceSubscription(listOf(
+                    { delay(first); parse("<html>challenge</html>") },
+                    { delay(20 - first); throw SubscriptionException("HTTP 504: https://example.invalid/sub/SECRET") },
+                    { throw Exception("unexpected: token=SECRET") },
+                ))
+            }
+            assertEquals("HTTP 504", failure.message)
+            FetchErrors.describe(failure)
+        }
+        assertEquals(results.first(), results.last())
+        val description = results.first()
+        assertTrue("504" in description && "нет поддерживаемых серверов" in description)
+        assertTrue("SECRET" !in description && "https:" !in description)
+    }
+
+    @Test
+    fun duplicateTimeoutsDoNotHideARefusalOrLeakTheBody() = runTest {
+        val failure = assertFailsWith<SubscriptionException> {
+            raceSubscription<Nothing>(listOf(
+                { throw SubscriptionException("HTTP 504: TOKEN") },
+                { throw SubscriptionException("HTTP 403: secret body", definitive = true) },
+                { throw SubscriptionException("HTTP 504") },
+            ))
+        }
+        val reason = FetchErrors.describe(failure)
+        assertTrue(failure.definitive && reason.startsWith("доступ к подписке закрыт"))
+        assertEquals(1, Regex("504").findAll(reason).count())
+        assertTrue("TOKEN" !in reason && "secret" !in reason)
+    }
+
+    @Test
+    fun lateUsableMirrorStillWinsAfterGatewayAndParseFailures() = runTest {
+        val answer = raceSubscription(listOf(
+            { throw SubscriptionException("HTTP 504") },
+            { delay(20); parse("[]") },
+            { delay(900); parse(valid) },
+        ))
+        assertEquals(2, answer.index)
+        assertEquals("Working", answer.value.servers.single().name)
+        assertEquals(setOf(0, 1), answer.failed)
+    }
+
+    @Test
+    fun wrappedGatewayAndTransportFailuresKeepOnlySafeCategories() = runTest {
+        val secret = "https://example.invalid/sub/SECRET?token=TOKEN"
+        val error = assertFailsWith<SubscriptionException> {
+            raceSubscription<Nothing>(listOf(
+                { throw Exception(secret, SubscriptionException("HTTP 504: $secret")) },
+                { throw Exception("Request timed out: $secret") },
+                { throw Exception("Unable to resolve host $secret") },
+                { throw Exception(secret) },
+            ))
+        }
+        val text = FetchErrors.describe(Exception(secret, error))
+        assertTrue("504" in text && "вовремя" in text && "найти сервер" in text)
+        assertTrue(listOf("https:", "example.invalid", "TOKEN", "SECRET").none { it in text || it in error.toString() })
+    }
+
+    @Test
+    fun parentCancellationIsNotConvertedToAFailedSubscription() = runTest {
+        assertFailsWith<kotlinx.coroutines.TimeoutCancellationException> {
+            withTimeout(100) {
+                raceSubscription<Nothing>(listOf(
+                    { throw SubscriptionException("HTTP 504") },
+                    { awaitCancellation() },
+                ))
+            }
+        }
     }
 }

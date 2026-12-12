@@ -187,6 +187,9 @@ interface PlatformInfo {
     /** The physical network under the tunnel (drives white-list decisions). */
     fun networkType(): NetType = NetType.UNKNOWN
 
+    /** An in-memory identity only. A replacement network can have the same transport type. */
+    fun probeNetwork(): ProbeNetwork = ProbeNetwork(networkType())
+
     /** Network this app actually downloads through; do not infer it from an unused Wi-Fi adapter. */
     fun updateNetworkType(): NetType = networkType()
 

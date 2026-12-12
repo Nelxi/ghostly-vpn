@@ -13,6 +13,7 @@ import app.ghostly.core.sub.SubscriptionClient
 import app.ghostly.core.sub.SubscriptionParser
 import app.ghostly.core.vpn.NetMode
 import app.ghostly.core.vpn.NetProbe
+import app.ghostly.core.vpn.NetProbeCache
 import app.ghostly.core.vpn.NetType
 import app.ghostly.core.vpn.PlatformInfo
 import app.ghostly.core.vpn.Probe
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import app.ghostly.core.mihomo.forCore
@@ -611,9 +613,9 @@ class GhostlyController(
     fun refresh(profileId: String, manual: Boolean = false) {
         val profile = _profiles.value.firstOrNull { it.id == profileId } ?: return
         val url = profile.url ?: return
-        if (profileId in _refreshing.value) return
+        // Claim before dispatch: an auto refresh and a tap can both arrive before IO starts.
+        if (profileId in _refreshing.getAndUpdate { it + profileId }) return
         scope.launch(Dispatchers.IO) {
-            _refreshing.update { it + profileId }
             try {
                 val parsed = subs.fetch(url, profileId, backend.appPort, mihomo = _settings.value.core == app.ghostly.core.model.CoreType.MIHOMO, nodeHosts = nodeHosts(listOf(profile)))
                 val movedTo = domainFailover(profileId, url, parsed.fetchedFrom)
@@ -657,9 +659,10 @@ class GhostlyController(
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 _events.emit(tr("Не удалось обновить «{0}»: {1}", profile.name, app.ghostly.core.sub.FetchErrors.describe(e)))
                 retryHidden(profileId)
-            } finally {
-                _refreshing.update { it - profileId }
             }
+        }.invokeOnCompletion {
+            // Also release when the scope was cancelled before the coroutine body could start.
+            _refreshing.update { it - profileId }
         }
     }
 
@@ -1232,7 +1235,7 @@ class GhostlyController(
     /** A local listener can be up even when the route is down. Never promote an untested reserve. */
     private suspend fun recoverStartup(session: VpnState.Connected, cur: Server, net: NetType, s: AppSettings): Boolean {
         if (noneAnsweredAt != 0L && now() - noneAnsweredAt < NONE_ANSWERED_BACKOFF_MS) return false
-        val mode = if (canProbeNet()) probeNet() else null
+        val mode = if (canProbeNet()) probeNet() ?: return false else null
         if (mode == NetMode.OFFLINE) return false
         val pool = allServers().filter {
             !it.isAuto && it.id != cur.id && (mode != NetMode.WHITELIST || it.isWhitelist)
@@ -1296,6 +1299,11 @@ class GhostlyController(
                     val net = platform.networkType()
                     val netChanged = lastNet != null && net != lastNet
                     lastNet = net
+                    if (netChanged) {
+                        fails = 0
+                        regularBack = 0
+                        offlineSaid = false
+                    }
                     val ms = routeHealth(s, cur)
                     if (ms > 0) failoverAttempts = 0
                     if (startup && RouteRecovery.failed(ms) && recoverStartup(session, cur, net, s)) {
@@ -1317,6 +1325,11 @@ class GhostlyController(
                         val wl = s.saveWhitelist && hasWhitelistServers()
                         if (fails > 0) {
                             when (probeNet()) {
+                                null -> {
+                                    fails = 0
+                                    regularBack = 0
+                                    delayMs = FAST_GUARD_DELAY_MS
+                                }
                                 NetMode.OFFLINE -> {
                                     // Switching servers can't help when even Yandex is silent.
                                     if (!offlineSaid) _events.emit(tr("Нет соединения даже без VPN — проверьте, что интернет оплачен и мобильные данные включены"))
@@ -1432,19 +1445,19 @@ class GhostlyController(
     }
 
     private var lastNet: NetType? = null
-    private var lastNetMode: Pair<NetMode, Long>? = null
 
     /** Is the network probe possible here: direct sockets that don't end up in our own tunnel. */
     private fun canProbeNet() = platform.canProbeNet && backend.directProbesBypassTunnel
 
-    /** [NetProbe] verdict, reused for a few seconds (one guard round may ask more than once). */
-    private suspend fun probeNet(): NetMode {
-        lastNetMode?.let { (m, at) -> if (now() - at < 8_000) return m }
-        val m = NetProbe.run { host, timeout -> platform.tlsProbe(host, timeout) }
-        lastNetMode = m to now()
-        _network.value = NetStatus(platform.networkType(), m)
-        return m
-    }
+    private val netProbeCache = NetProbeCache(
+        scope = scope,
+        current = { if (canProbeNet()) platform.probeNetwork() else null },
+        now = { now() },
+        measure = { NetProbe.run { host, timeout -> platform.tlsProbe(host, timeout) } },
+        publish = { verdict -> _network.value = verdict?.let { NetStatus(it.network.type, it.mode) } },
+    )
+
+    private suspend fun probeNet(): NetMode? = netProbeCache.get()
 
     /** The network under the tunnel and what it lets through, for the home screen; null = not known here. */
     data class NetStatus(val type: NetType, val mode: NetMode)
@@ -1454,7 +1467,7 @@ class GhostlyController(
 
     /** Fresh [network] (the home screen asks while it is shown). */
     suspend fun refreshNetwork() {
-        if (canProbeNet()) probeNet() else _network.value = null
+        probeNet()
     }
 
     private fun whitelistServers() = allServers().filter { !it.isAuto && it.isWhitelist }
@@ -1477,6 +1490,7 @@ class GhostlyController(
         if (canProbeNet()) {
             val net = platform.networkType()
             return when (probeNet()) {
+                null -> server
                 NetMode.WHITELIST -> if (server.isWhitelist) server else preferredWhitelist(whitelistServers())?.also {
                     _events.emit(tr("Включены белые списки — подключаюсь через «{0}»", it.name))
                 } ?: server

@@ -26,7 +26,7 @@ internal suspend fun <T> raceSubscription(attempts: List<suspend () -> T>): Subs
         }
     }
     val failed = mutableSetOf<Int>()
-    var error: Throwable? = null
+    val errors = mutableListOf<Throwable>()
     try {
         repeat(attempts.size) {
             val (index, result) = results.receive()
@@ -34,12 +34,9 @@ internal suspend fun <T> raceSubscription(attempts: List<suspend () -> T>): Subs
                 return@coroutineScope SubscriptionAnswer(index, result.getOrThrow(), failed.toSet())
             }
             failed += index
-            val next = result.exceptionOrNull()!!
-            // Keep the useful provider refusal if every route fails, without letting a mirror's
-            // 403/404 or an unrelated HTML page terminate a healthy download on another route.
-            if (error == null || (next as? SubscriptionException)?.definitive == true) error = next
+            errors += result.exceptionOrNull()!!
         }
-        throw error!!
+        throw FetchErrors.combine(errors)
     } finally {
         jobs.forEach { it.cancel() }
         results.close()

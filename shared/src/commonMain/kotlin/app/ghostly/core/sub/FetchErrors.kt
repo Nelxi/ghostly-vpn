@@ -9,8 +9,42 @@ import app.ghostly.i18n.tr
  */
 object FetchErrors {
 
+    private val httpStatus = Regex("""^HTTP (\d{3})(?::\s*(.*))?$""")
+
+    private fun causes(error: Throwable) = generateSequence(error) { it.cause }.take(5)
+
+    /** Summarize only after every route failed. Do not retain response bodies or platform messages. */
+    internal fun combine(errors: List<Throwable>): SubscriptionException {
+        val codes = mutableSetOf<Int>()
+        val other = mutableSetOf<String>()
+        for (failure in errors) {
+            val error = causes(failure).filterIsInstance<SubscriptionException>().firstOrNull()
+            if (error != null) {
+                val code = httpStatus.matchEntire(error.message.orEmpty().trim())?.groupValues?.get(1)?.toInt()
+                if (code != null) {
+                    codes += code
+                    continue
+                }
+                // A local, explicit refusal is authoritative, not an empty mirror response.
+                if (error.definitive) return error
+                other += tr("В подписке нет поддерживаемых серверов").replaceFirstChar { it.lowercase() }
+            } else {
+                other += describe(failure)
+            }
+        }
+        val ordered = codes.sortedWith(compareBy<Int> { it !in 400..499 }.thenBy { it })
+        val reasons = ordered.mapNotNull { http("HTTP $it") } + other.sorted()
+        val summary = reasons.distinct().joinToString("; ")
+        return SubscriptionException(
+            ordered.firstOrNull()?.let { "HTTP $it" } ?: summary,
+            definitive = ordered.any { it in 400..499 },
+            summary = summary,
+        )
+    }
+
     fun describe(e: Throwable): String {
-        val chain = generateSequence(e) { it.cause }.take(5).toList()
+        val chain = causes(e).toList()
+        chain.filterIsInstance<SubscriptionException>().firstNotNullOfOrNull { it.summary }?.let { return it }
         val text = chain.joinToString(" ") { "${it::class.simpleName} ${it.message.orEmpty()}" }.lowercase()
         (chain.firstOrNull { it is SubscriptionException } as? SubscriptionException)?.message?.let { msg ->
             http(msg)?.let { return it }
@@ -29,13 +63,13 @@ object FetchErrors {
             "refused" in text || "connectexception" in text || "failed to connect" in text || "connection reset" in text ||
                 "could not connect" in text || "unreachable" in text ->
                 tr("сервер подписки недоступен, попробуй позже")
-            else -> tr("не удалось загрузить подписку") + (e.message?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+            else -> tr("не удалось загрузить подписку")
         }
     }
 
-    /** "HTTP 404: hint" from [SubscriptionClient] → what it means for the user, plus the provider's own words. */
+    /** Legacy standalone errors may contain a hint. Aggregated failures only pass the status. */
     private fun http(msg: String): String? {
-        val m = Regex("""^HTTP (\d{3})(?::\s*(.*))?$""").find(msg.trim()) ?: return null
+        val m = httpStatus.matchEntire(msg.trim()) ?: return null
         val code = m.groupValues[1].toInt()
         val reason = when (code) {
             401, 403 -> tr("доступ к подписке закрыт: она могла закончиться или превышен лимит устройств")

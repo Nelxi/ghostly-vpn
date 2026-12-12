@@ -367,22 +367,9 @@ class AndroidPlatform(private val context: Context) : PlatformInfo {
     override fun pinnedClient(host: String, address: String, configure: io.ktor.client.HttpClientConfig<*>.() -> Unit) =
         app.ghostly.core.vpn.PinnedEngine.client(host, address, configure)
 
-    /** Underlying network (not our VPN): Wi-Fi vs mobile decides white-list behaviour. */
-    override fun networkType(): app.ghostly.core.vpn.NetType = runCatching {
-        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
-        @Suppress("DEPRECATION")
-        val nets = cm.allNetworks.mapNotNull { cm.getNetworkCapabilities(it) }
-            .filter {
-                it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    !it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
-            }
-        when {
-            nets.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) } -> app.ghostly.core.vpn.NetType.WIFI
-            nets.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) } -> app.ghostly.core.vpn.NetType.ETHERNET
-            nets.any { it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) } -> app.ghostly.core.vpn.NetType.CELLULAR
-            else -> app.ghostly.core.vpn.NetType.UNKNOWN
-        }
-    }.getOrDefault(app.ghostly.core.vpn.NetType.UNKNOWN)
+    override fun networkType() = probeNetwork().type
+
+    override fun probeNetwork() = context.physicalNetwork()
 
     override fun updateNetworkType(): app.ghostly.core.vpn.NetType = runCatching {
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
