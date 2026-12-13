@@ -1,0 +1,312 @@
+name: Transfer verified 0.3.74 desktop files to maintainer draft
+on:
+  push:
+    branches:
+      - verify/desktop-transfer-0.3.74
+permissions:
+  actions: read
+  contents: write
+concurrency: ghostly-transfer-draft-480492409
+jobs:
+  transfer:
+    if: github.repository_id == '1388949750' && github.actor_id == '166956923' && github.event.created && !github.event.deleted && !github.event.forced && github.event.before == '0000000000000000000000000000000000000000' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Validate source, archives and draft, attach desktop files only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python -I -B {0}
+        run: |
+          from pathlib import Path
+          import hashlib, http.client, json, os, re, stat, subprocess, tempfile, time, zipfile
+          if not __debug__:
+              raise RuntimeError("Python checks required")
+          repo = "Nelxi/ghostly-vpn"
+          rid = 480492409
+          owner = 166956923
+          bot = 41898282
+          source = "9169ea458e0d9153b6a280545ca74309a309cef8"
+          tree = "b61f412472be0b4d898fc02c8992a7b0ae3c71d2"
+          branch = "verify/desktop-transfer-0.3.74"
+          endpoint = f"/repos/{repo}/releases/{rid}"
+          url = f"https://uploads.github.com{endpoint}/assets" + "{?name,label}"
+          archives = [
+            {
+              "run": 49121307740,
+              "child": "abb61ad6d9ca6b3e7bf5ef2871734c54ba78cb41",
+              "workflow": ".github/workflows/stage-windows-074.yml",
+              "name": "ghostly-windows-0.3.74-x64",
+              "id": 16679487171,
+              "sha": "28313dbf69ede598712485d4bc1206179b40a4d80e16c20d462af92ea4fd4da0",
+              "size": 287282799,
+              "files": [
+                "Ghostly-Windows-Portable.zip",
+                "Ghostly-Windows.exe"
+              ]
+            },
+            {
+              "run": 49121313045,
+              "child": "a11ae6ba604b2491e16a1c1769b824e2b6bf58a3",
+              "workflow": ".github/workflows/verify-desktop-074.yml",
+              "name": "ghostly-0.3.74-macOS-AppleSilicon",
+              "id": 16678978774,
+              "sha": "04b8c4fb7fa410e9c121139749f5aba8447cd15a054f6aff10d2665c28769711",
+              "size": 173015429,
+              "files": [
+                "Ghostly-macOS-AppleSilicon.dmg",
+                "SHA256-macOS-AppleSilicon.txt"
+              ]
+            },
+            {
+              "run": 49121313045,
+              "child": "a11ae6ba604b2491e16a1c1769b824e2b6bf58a3",
+              "workflow": ".github/workflows/verify-desktop-074.yml",
+              "name": "ghostly-0.3.74-Linux",
+              "id": 16678874536,
+              "sha": "ad89c9e3c6a21806076b1b1bb038e51bae44fe98fb265c0f23b3bfb1bec91122",
+              "size": 473749283,
+              "files": [
+                "Ghostly-Linux.deb",
+                "Ghostly-Linux.rpm",
+                "Ghostly-Linux.tar.gz",
+                "PKGBUILD",
+                "SHA256-Linux.txt",
+                "ghostly-bin-0.3.74.ebuild"
+              ]
+            },
+            {
+              "run": 49121313045,
+              "child": "a11ae6ba604b2491e16a1c1769b824e2b6bf58a3",
+              "workflow": ".github/workflows/verify-desktop-074.yml",
+              "name": "ghostly-0.3.74-macOS-Intel",
+              "id": 16679108127,
+              "sha": "f326723e751359654db64d5c1fbc23fd051ae4e82c0e65f78f029bee369ec92c",
+              "size": 179232011,
+              "files": [
+                "Ghostly-macOS-Intel.dmg",
+                "SHA256-macOS-Intel.txt"
+              ]
+            }
+          ]
+          desktop = {
+            "Ghostly-Windows.exe": [
+              128011637,
+              "6091c430e4e870666d50bd8ec4e7faf4902b46d1d725a361cc91aaffac7df56e"
+            ],
+            "Ghostly-Windows-Portable.zip": [
+              159270862,
+              "b196c864618feefb1067887dfba8a8a0c7308980f874cdbd26682b8d08b9009a"
+            ],
+            "Ghostly-macOS-AppleSilicon.dmg": [
+              173015008,
+              "c94f50fa1b54403b88efcb8fa3f6c15cdc76d09ced3628ffb71f92fff0db4207"
+            ],
+            "Ghostly-macOS-Intel.dmg": [
+              179231625,
+              "689684ac37b0c85cabdf148231e7f9866355a04cf95db0f3ad3211d2e4c93988"
+            ],
+            "Ghostly-Linux.deb": [
+              142732274,
+              "9f421eaa0230caf45b1753fb71327f7fd50a66498ef2bfa77e0dde9221d52648"
+            ],
+            "Ghostly-Linux.rpm": [
+              165185326,
+              "19331eb9ef171f8e14c2b8fc30c6f75a5484f796be4e8cd66d5a5db66f2578cf"
+            ],
+            "Ghostly-Linux.tar.gz": [
+              165827700,
+              "32da4c8ff1aaa17c28e2c6898383347e17e9cae77ae4aff98e9e861f04b04af3"
+            ],
+            "ghostly-bin-0.3.74.ebuild": [
+              1235,
+              "96ed56b8073cc5e4686fb3499d790a6da6dce1974a50cf84e42a5b8769339deb"
+            ],
+            "PKGBUILD": [
+              1546,
+              "80fd3266f6e0cad7219cc7c760002bf6391a719f3533df8d24cf065471450cf3"
+            ],
+            "SHA256-Linux.txt": [
+              422,
+              "00729cd43ed86972841b0869a3e7012344bb46b305de54e7ea9d4308bc94c553"
+            ],
+            "SHA256-macOS-AppleSilicon.txt": [
+              97,
+              "4c718559ae76efcc55e998fa2883aadf87efd48b704967b38f6533dd70d10e3d"
+            ],
+            "SHA256-macOS-Intel.txt": [
+              90,
+              "f18c6b6cbe5bb5520b15aca20ffa68f8d805eda7fc05b47e5ecbc7aef778a1a0"
+            ]
+          }
+          owner_files = {
+            "Ghostly-Android.apk": [
+              68688925,
+              "a0c4a0fb8d31d234c1d4cbf95f7e908107d1e37acb248ba4d1e3d0f93abdd385"
+            ],
+            "Ghostly-Android-armv7.apk": [
+              69270571,
+              "47909a6ce71b102194fe048fd143daf9ed04b7bbc085189d085f2c86d547399a"
+            ],
+            "Ghostly-Android-x86.apk": [
+              72481779,
+              "058759bb0979adc9a2d1fe22a68e00b9e7da28aaceac9198924c1889ca6ec3ca"
+            ],
+            "Ghostly-Android-x86_64.apk": [
+              71724040,
+              "59036f9a50fbbe4a5139850e6e84c7dcbdd8f0730952c5cdba81d7e8e9300609"
+            ],
+            "Ghostly-Android-universal.apk": [
+              184787559,
+              "5a973f19b905dea8a8406cea6fb1c5e60e578688fd70823d92630aaefdcf3e27"
+            ],
+            "SHA256-Android.txt": [
+              457,
+              "9c2a5731f2c0b2172a3badec6ef5e610fb04cb2e17c8742235f14cb178d4767f"
+            ],
+            "SHA256SUMS.txt": [
+              455,
+              "b2e7d9321fa321721bdf4d8f5c73b28e6f06f9e6f678b291d9937a72efb74875"
+            ],
+            "latest.json": [
+              2219,
+              "ec6f209160725f2903b48ccd20da781d0b441b9636ea2c2f4bf9205dc984ac92"
+            ]
+          }
+          owner_ids = {"Ghostly-Android.apk": 874978695, "Ghostly-Android-armv7.apk": 874981363, "Ghostly-Android-x86.apk": 874981927, "Ghostly-Android-x86_64.apk": 874982563, "Ghostly-Android-universal.apk": 874983260, "SHA256-Android.txt": 874984645, "SHA256SUMS.txt": 874984727, "latest.json": 874984800}
+          all_files = {**desktop, **owner_files}
+          assert not desktop.keys() & owner_files.keys()
+          assert all(re.fullmatch(r"[a-zA-Z0-9._-]+", n) for n in all_files)
+
+          def digest(f):
+              d = hashlib.sha256()
+              for b in iter(lambda: f.read(1024 * 1024), b""):
+                  d.update(b)
+              return d.hexdigest()
+
+          def get(path):
+              assert re.fullmatch(r"[a-zA-Z0-9._/-]+", path) and ".." not in path
+              conn = http.client.HTTPSConnection("api.github.com", timeout=25)
+              try:
+                  conn.request("GET", f"/repos/{repo}/" + path, headers=headers())
+                  resp = conn.getresponse()
+                  assert resp.status == 200, ("read", resp.status)
+                  return json.load(resp)
+              finally:
+                  conn.close()
+
+          def headers():
+              return {"User-Agent": "Ghostly-Draft-Transfer", "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + os.environ["GH_TOKEN"]}
+
+          def verify_row(row, name):
+              assert row["name"] == name and row["state"] == "uploaded"
+              assert row["uploader"]["id"] == (bot if name in desktop else owner)
+              assert type(row["id"]) is int and row["id"] > 0
+              size, sha = all_files[name]
+              assert row["size"] == size and row["digest"] == "sha256:" + sha
+
+          def inspect(required):
+              draft = get("releases/" + str(rid))
+              assert draft["id"] == rid and draft["author"]["id"] == owner
+              assert draft["draft"] is True and draft["prerelease"] is False
+              assert draft["published_at"] is None and not draft.get("immutable")
+              assert draft["target_commitish"] == source and draft["tag_name"] == "v0.3.74"
+              assert draft["upload_url"] == url
+              seen = set()
+              for row in draft["assets"]:
+                  name = row["name"]
+                  assert name in all_files and name not in seen
+                  seen.add(name)
+                  if name in owner_files:
+                      assert row["id"] == owner_ids[name]
+                  verify_row(row, name)
+                  if name in desktop:
+                      assert name in required and row["id"] == required[name]
+              assert seen == owner_files.keys() | required.keys()
+
+          def preflight():
+              assert os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_REPOSITORY_ID"] == "1388949750"
+              assert os.environ["GITHUB_REF"] == "refs/heads/" + branch and os.environ["GITHUB_EVENT_NAME"] == "push"
+              assert os.environ["GITHUB_ACTOR_ID"] == str(owner) and os.environ["GITHUB_RUN_ATTEMPT"] == "1"
+              commit = get("git/commits/" + os.environ["GITHUB_SHA"])
+              assert [p["sha"] for p in commit["parents"]] == [source]
+              assert get("git/commits/" + source)["tree"]["sha"] == tree
+              assert get("releases/latest")["id"] == 480340488
+              assert not any(t["ref"] == "refs/tags/v0.3.74" for t in get("git/matching-refs/tags/v0.3.74"))
+              inspect({})
+              for a in archives:
+                  job = get("actions/runs/" + str(a["run"]))
+                  assert job["id"] == a["run"] and job["repository"]["id"] == job["head_repository"]["id"] == 1388949750
+                  assert job["head_sha"] == a["child"] and job["path"] == a["workflow"] and job["event"] == "push"
+                  assert job["run_attempt"] == 1 and job["actor"]["id"] == owner and job["conclusion"] == "success"
+                  metadata = get("actions/artifacts/" + str(a["id"]))
+                  assert metadata["id"] == a["id"] and metadata["expired"] is False and metadata["name"] == a["name"]
+                  assert metadata["size_in_bytes"] == a["size"] and metadata["digest"] == "sha256:" + a["sha"]
+                  assert metadata["workflow_run"]["id"] == a["run"] and metadata["workflow_run"]["head_sha"] == a["child"]
+
+          def collect(base):
+              found = set()
+              for a in archives:
+                  archive = base / (str(a["id"]) + ".zip")
+                  with archive.open("xb") as stream:
+                      subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET",
+                                     f"repos/{repo}/actions/artifacts/{a['id']}/zip"],
+                                     stdout=stream, stderr=subprocess.DEVNULL, check=True, timeout=180)
+                  assert archive.stat().st_size == a["size"]
+                  with archive.open("rb") as stream:
+                      assert digest(stream) == a["sha"]
+                  with zipfile.ZipFile(archive) as z:
+                      assert sorted(z.namelist()) == sorted(a["files"])
+                      for info in z.infolist():
+                          name = info.filename
+                          assert name in desktop and name not in found
+                          size, sha = desktop[name]
+                          assert info.file_size == size and not stat.S_ISLNK(info.external_attr >> 16)
+                          assert not info.flag_bits & 1 and not info.is_dir()
+                          with z.open(info) as inp, (base / name).open("xb") as out:
+                              h = hashlib.sha256()
+                              for block in iter(lambda: inp.read(1 << 20), b""):
+                                  h.update(block)
+                                  out.write(block)
+                              assert out.tell() == size and h.hexdigest() == sha
+                          found.add(name)
+                  print("Verified archive", a["id"], "files", len(a["files"]), flush=True)
+              assert found == desktop.keys()
+
+          def post(base, name, written):
+              assert name in desktop and name not in owner_files and name not in written
+              size, sha = desktop[name]
+              with (base / name).open("rb") as f:
+                  assert os.fstat(f.fileno()).st_size == size and digest(f) == sha
+                  f.seek(0)
+                  inspect(written)
+                  conn = http.client.HTTPSConnection("uploads.github.com", timeout=150, blocksize=262144)
+                  try:
+                      conn.request("POST", endpoint + "/assets?name=" + name, body=f,
+                                   headers={**headers(), "Content-Type": "application/octet-stream", "Content-Length": str(size)})
+                      resp = conn.getresponse()
+                      assert resp.status == 201, ("upload", name, resp.status)
+                      row = json.load(resp)
+                  finally:
+                      conn.close()
+              verify_row(row, name)
+              written[name] = row["id"]
+              print("New draft file", name, row["id"], size, sha, flush=True)
+
+          def main():
+              preflight()
+              with tempfile.TemporaryDirectory() as work:
+                  base = Path(work)
+                  collect(base)
+                  preflight()
+                  written = {}
+                  for name in sorted(desktop):
+                      post(base, name, written)
+                  assert written.keys() == desktop.keys()
+                  inspect(written)
+                  assert get("releases/latest")["id"] == 480340488
+                  print("Verified unpublished draft", rid, "desktop assets", len(written))
+
+          if __name__ == "__main__":
+              main()
