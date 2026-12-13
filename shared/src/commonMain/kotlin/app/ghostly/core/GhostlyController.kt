@@ -1016,6 +1016,7 @@ class GhostlyController(
         val url = settings.pingUrlOf(settings.core)
         val session = backend.state.value
         val previous = _pings.value
+        val profilesAtStart = _profiles.value
         fun publish(id: String, ms: Long?) {
             val current = _settings.value
             if (ms == null || backend.state.value != session ||
@@ -1047,8 +1048,15 @@ class GhostlyController(
                         }
                         if (independent.isNotEmpty()) launch {
                             val canTestDirectly = backend.directProbesBypassTunnel
+                            // Auto waits for the observatory. A refresh may replace its profile
+                            // under the same ID, or the physical network may change while idle.
+                            val previews = independent.filter { it.isAuto }.associateBy { it.id }
+                            val network = if (previews.isEmpty()) null else platform.probeNetwork()
                             Probe.measureServers(independent, url, backend::pingMany) { id, ms ->
-                                publish(id, ms?.takeIf { it > 0 || canTestDirectly })
+                                val source = previews[id]
+                                val current = source == null || (network == platform.probeNetwork() &&
+                                    (profilesAtStart === _profiles.value || server(id) == source))
+                                publish(id, ms?.takeIf { current && (it > 0 || canTestDirectly) })
                             }
                         }
                     }
@@ -1097,6 +1105,9 @@ class GhostlyController(
                 launch {
                     val host = server.host
                     val ms = when {
+                        // Auto inherits an arbitrary member's endpoint for display. A direct
+                        // handshake to it says nothing about the route the balancer would pick.
+                        server.isAuto -> null
                         host == null || host.endsWith(".invalid") -> null
                         method == PingMethod.ICMP -> gate.withPermit { platform.icmpPing(host, 2500) }
                         server.port > 0 && server.protocol !in udp -> gate.withPermit { platform.tcpPing(host, server.port, 2500) }

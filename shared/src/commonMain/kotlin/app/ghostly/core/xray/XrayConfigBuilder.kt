@@ -148,6 +148,12 @@ object XrayConfigBuilder {
         }
     }
 
+    /** Separate from buildPing: a group must never be treated like one batchable outbound. */
+    fun buildAutoPreview(server: Server): AutoPreview? {
+        if (!server.isAuto || !server.canPing) return null
+        return autoPreview(server.config ?: return null, PING_PROTOCOLS, PROBE_IN)
+    }
+
     private fun isBalanced(server: Server): Boolean = server.isAuto ||
         ((server.config?.get("routing") as? JsonObject)?.get("balancers") as? JsonArray)?.isNotEmpty() == true
 

@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import libv2ray.Libv2ray
 import java.io.File
@@ -65,6 +67,7 @@ object AndroidVpn : VpnBackend {
     /** Installed by the activity: launches the system VPN consent dialog. */
     @Volatile var permissionLauncher: ((CompletableDeferred<Boolean>) -> Unit)? = null
 
+    private val previewGate = Mutex()
     private var coreReady = false
 
     fun init(context: Context) {
@@ -135,6 +138,13 @@ object AndroidVpn : VpnBackend {
     }
 
     override suspend fun ping(server: Server, url: String): Long = withContext(Dispatchers.IO) {
+        if (server.isAuto) {
+            val preview = XrayConfigBuilder.buildAutoPreview(server) ?: return@withContext Probe.UNAVAILABLE
+            return@withContext previewGate.withLock {
+                ensureCore()
+                AndroidHttpProbe.viaXray(preview.config, url, preview)
+            }
+        }
         val config = XrayConfigBuilder.buildPing(server) ?: return@withContext Probe.UNAVAILABLE
         // Our own probe for GET too: the tunnel's round-trip with setup excluded, like mihomo's unified-delay.
         ensureCore()

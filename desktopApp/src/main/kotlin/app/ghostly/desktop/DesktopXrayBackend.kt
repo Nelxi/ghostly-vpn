@@ -8,8 +8,10 @@ import app.ghostly.core.vpn.Probe
 import app.ghostly.core.vpn.Traffic
 import app.ghostly.core.vpn.VpnBackend
 import app.ghostly.core.vpn.VpnState
+import app.ghostly.core.xray.AutoPreview
 import app.ghostly.core.xray.Ingress
 import app.ghostly.core.xray.XrayConfigBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,6 +51,7 @@ import app.ghostly.i18n.tr
 class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val previewGate = Mutex()
     private val lock = Mutex()
 
     private val _state = MutableStateFlow<VpnState>(VpnState.Idle)
@@ -309,18 +312,46 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
 
     /** One throwaway Xray per server: SOCKS inbound → that server, then time an HTTP request through it. */
     override suspend fun ping(server: Server, url: String): Long = withContext(Dispatchers.IO) {
-        val base = XrayConfigBuilder.buildPing(server)?.let { DohResolver.pin(it) } ?: return@withContext Probe.UNAVAILABLE
         if (!exe.isFile) return@withContext Probe.UNAVAILABLE
+        if (server.isAuto) {
+            val preview = XrayConfigBuilder.buildAutoPreview(server) ?: return@withContext Probe.UNAVAILABLE
+            return@withContext previewGate.withLock {
+                // In desktop TUN the preview would measure a tunnel inside another tunnel.
+                if (!directProbesBypassTunnel) return@withLock Probe.UNAVAILABLE
+                pingViaCore(preview.config, url, preview)
+            }
+        }
+        val config = XrayConfigBuilder.buildPing(server) ?: return@withContext Probe.UNAVAILABLE
+        pingViaCore(config, url)
+    }
+
+    // Desktop reports WIFI for every physical connection. Do not publish a result spanning an
+    // adapter/address change. Keep the snapshot only on this stack, never in the log or UI state.
+    private fun previewNetwork() = java.net.NetworkInterface.getNetworkInterfaces().asSequence()
+        .filter { it.isUp && !it.isLoopback }
+        .associate { it.index to it.inetAddresses.asSequence().toSet() }
+
+    private suspend fun pingViaCore(base: JsonObject, url: String, preview: AutoPreview? = null): Long {
+        val network = preview?.let { previewNetwork() }
+        val pinned = DohResolver.pin(base)
+        if (preview != null && !directProbesBypassTunnel) return Probe.UNAVAILABLE
         val port = freePort()
-        val config = JsonObject(
-            base + ("inbounds" to JsonArray(listOf(XrayConfigBuilder.pingInbound(port)))),
-        )
+        val inbound = XrayConfigBuilder.pingInbound(port, preview?.inboundTag)
+        val config = JsonObject(pinned + ("inbounds" to JsonArray(listOf(inbound))))
         val p = startCore(config, discardOutput = true)
         try {
-            if (!waitForPort(port, 4000)) return@withContext Probe.UNAVAILABLE
-            measure(port, url)
+            if (preview != null) WindowsJob.adopt(p)
+            if (!waitForPort(port, 4000) { p.isAlive }) return Probe.UNAVAILABLE
+            if (preview != null) {
+                delay(preview.warmupMs)
+                if (!p.isAlive || !directProbesBypassTunnel) return Probe.UNAVAILABLE
+            }
+            val ms = measure(port, url)
+            if (preview != null && (!directProbesBypassTunnel || network != previewNetwork())) return Probe.UNAVAILABLE
+            return ms
         } finally {
             p.destroyForcibly()
+            if (preview != null) p.waitFor(1, TimeUnit.SECONDS)
         }
     }
 
@@ -330,9 +361,25 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
      */
     override suspend fun pingMany(servers: List<Server>, url: String, onResult: (String, Long) -> Unit) = withContext(Dispatchers.IO) {
         if (!exe.isFile || servers.isEmpty()) return@withContext
+        // A group has its own routing table and observatory. Keep it out of the flat batch
+        // and let ordinary pings finish while Auto is waiting for its initial measurements.
+        val previews = servers.filter { it.isAuto }.distinctBy { it.id }
+        if (previews.isNotEmpty()) launch {
+            for (server in previews) {
+                val ms = try {
+                    ping(server, url)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    Probe.UNAVAILABLE
+                }
+                onResult(server.id, ms)
+            }
+        }
         val batch = mutableListOf<Pair<Server, JsonObject>>()
         val standalone = mutableListOf<Server>()
         for (server in servers) {
+            if (server.isAuto) continue
             val config = XrayConfigBuilder.buildPing(server) ?: continue
             val outbounds = config["outbounds"] as? JsonArray
             val outbound = outbounds?.singleOrNull() as? JsonObject
