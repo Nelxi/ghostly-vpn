@@ -1,0 +1,269 @@
+name: Windows installer staging 0.3.73
+on:
+  push:
+    branches:
+      - verify/windows-0.3.73
+permissions:
+  contents: write
+concurrency: ghostly-win-0.3.73-480340488
+jobs:
+  installer:
+    if: github.repository_id == '1388949750' && github.actor_id == '166956923' && github.event.before == '956dfff897e2e6f710187b4b24721079fae93501' && !github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      RELEASE_SHA: 956dfff897e2e6f710187b4b24721079fae93501
+      RELEASE_TREE: 8019f5ac3701515a206c726670a6a308e16e0ec3
+      DRAFT: '480340488'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Require only this staging workflow above the exact release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Ref changed' }
+          if ((git show --format=%P -s HEAD) -cne $env:RELEASE_SHA) { throw 'Wrong parent' }
+          $paths = @(git diff --name-only $env:RELEASE_SHA HEAD)
+          if ($paths.Count -ne 1 -or $paths[0] -cne '.github/workflows/stage-windows-073.yml') { throw 'Unexpected changes' }
+          git checkout --detach $env:RELEASE_SHA
+          if ((git rev-parse HEAD) -cne $env:RELEASE_SHA -or (git rev-parse 'HEAD^{tree}') -cne $env:RELEASE_TREE) { throw 'Wrong source' }
+          if (git status --porcelain) { throw 'Dirty checkout' }
+          Write-Host "Release source $env:RELEASE_SHA tree $env:RELEASE_TREE"
+
+      - name: Verify the maintainer draft before building
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, http.client, json, os, re, stat
+          from pathlib import Path
+
+
+          def require(ok, text):
+              if not ok:
+                  raise ValueError(text)
+
+
+          repo = "Nelxi/ghostly-vpn"
+          source = "956dfff897e2e6f710187b4b24721079fae93501"
+          rid = 480340488
+          asset = "Ghostly-Windows.exe"
+          endpoint = f"/repos/{repo}/releases/{rid}"
+          url = f"https://uploads.github.com{endpoint}/assets" + "{?name,label}"
+
+
+          def call(method, path, body=None, size=0):
+              headers = {"User-Agent": "Ghostly-Windows-Stage", "Accept": "application/vnd.github+json",
+                         "Authorization": "Bearer " + os.environ["GH_TOKEN"]}
+              if method == "POST":
+                  require(path == endpoint + "/assets?name=" + asset and body is not None, "Not a draft upload")
+                  headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(size)})
+              else:
+                  require(method == "GET" and path in (endpoint, f"/repos/{repo}/git/matching-refs/tags/v0.3.73"), "Unexpected request")
+              conn = http.client.HTTPSConnection("uploads.github.com" if body is not None else "api.github.com", timeout=180)
+              try:
+                  conn.request(method, path, body=body, headers=headers)
+                  response = conn.getresponse()
+                  require(response.status == (201 if body is not None else 200), f"GitHub status {response.status}")
+                  return json.load(response)
+              finally:
+                  conn.close()
+
+
+          def check_draft(data, uploaded=False):
+              require(data["id"] == rid and data["author"]["id"] == 166956923, "Not maintainer draft")
+              require(data["draft"] is True and data["prerelease"] is False and data["published_at"] is None, "Not an unpublished draft")
+              require(data["tag_name"] == "v0.3.73" and data["target_commitish"] == source, "Wrong release target")
+              require(data["upload_url"] == url, "Unexpected upload destination")
+              names = [entry["name"] for entry in data["assets"]]
+              require(len(set(names)) == len(names), "Duplicate assets")
+              require(set(names) <= {"Ghostly-Android.apk", asset} and ((asset in names) == uploaded), "Unexpected assets")
+              require(all(a["state"] == "uploaded" for a in data["assets"]), "Incomplete assets")
+              for a in data["assets"]:
+                  if a["name"] == "Ghostly-Android.apk":
+                      require(a["uploader"]["id"] == 166956923, "Not the approved Android uploader")
+                      require(a["size"] == 68684829 and a["digest"] == "sha256:0847599ff2edfac6003aaebbdf522439eab32b641e73fcf68e3e6a76615150cf", "Not the approved Android package")
+                  else:
+                      require(a["uploader"]["id"] == 41898282, "Not the workflow installer")
+
+
+          def check_source():
+              require(os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_REPOSITORY_ID"] == "1388949750", "Repository")
+              require(os.environ["RELEASE_SHA"] == source and os.environ["DRAFT"] == str(rid), "Wrong pins")
+              require(os.environ["GITHUB_REF"] == f"refs/heads/verify/windows-0.3.73", "Wrong ref")
+              tags = call("GET", f"/repos/{repo}/git/matching-refs/tags/v0.3.73")
+              require(isinstance(tags, list) and not any(t["ref"] == "refs/tags/v0.3.73" for t in tags), "Tag already exists")
+              check_draft(call("GET", endpoint))
+
+
+          check_source()
+          print(f"Verified maintainer draft {rid}")
+
+      - name: Windows regression tests and application image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          if (-not (Test-Path -LiteralPath "$env:JAVA_HOME\bin\jpackage.exe")) { throw 'No x64 JDK 21' }
+          ./gradlew.bat --no-daemon --no-build-cache :desktopApp:test :desktopApp:createDistributable --console=plain
+          if ($LASTEXITCODE -ne 0) { throw 'Windows tests or packaging failed' }
+          $results = @(Get-ChildItem desktopApp/build/test-results/test -Filter 'TEST-*.xml')
+          if ($results.Count -eq 0) { throw 'Missing regression results' }
+          $passed = 0
+          foreach ($file in $results) {
+            $suite = ([xml](Get-Content -Raw -LiteralPath $file.FullName)).testsuite
+            if ([int]$suite.errors -or [int]$suite.failures) { throw 'Regression failed' }
+            $passed += ([int]$suite.tests - [int]$suite.skipped)
+          }
+          if ($passed -lt 1) { throw 'All tests skipped' }
+          Write-Host "Regression tests passed: $passed"
+
+      - name: Verify image and package only the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $image = 'desktopApp/build/compose/binaries/main/app/Ghostly'
+          $cfg = Get-Content -LiteralPath "$image/app/Ghostly.cfg"
+          if ((($cfg -like 'java-options=-Djpackage.app-version=*') -join ',') -cne 'java-options=-Djpackage.app-version=0.3.73') { throw 'Wrong image version' }
+          if ($cfg -cnotcontains 'app.mainclass=app.ghostly.desktop.MainKt') { throw 'Wrong entry point' }
+          foreach ($name in @('Ghostly.exe','runtime/bin/server/jvm.dll')) {
+            $stream = [IO.File]::OpenRead((Join-Path $PWD "$image/$name"))
+            try {
+              $reader = [IO.BinaryReader]::new($stream)
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Missing MZ' }
+              $stream.Position = 60
+              $stream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Wrong PE type' }
+            } finally { $stream.Dispose() }
+          }
+          $pins = @{
+            'xray.exe' = '0d0fc0ea2b05641acb78c01fc36ad694e7b029861b2d5eb93da0e3e9fda9a98f'
+            'prizrak-core.exe' = '7f75f480edfd096d0ae366023d53ad2f1d0dc41d2c91fce2cd5191f2d3438400'
+            'wintun.dll' = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
+            'geoip.dat' = '4149e607530f91da697bad4696f8c59f0a475af38e69405e4124438c9886c721'
+            'geosite.dat' = '2064a1a4074e145d5022ac49f2c30341e7b7cb6c7948da4fdca973b3fa8411b2'
+          }
+          foreach ($name in $pins.Keys) {
+            if ((Get-FileHash -LiteralPath "$image/app/resources/$name" -Algorithm SHA256).Hash -ne $pins[$name]) { throw "Resource hash mismatch: $name" }
+          }
+          git diff --exit-code HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source changed' }
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $prefix = Join-Path $env:RUNNER_TEMP 'inno'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash -LiteralPath $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno compiler distribution mismatch' }
+          if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'Valid') { throw 'Inno signature rejected' }
+          $proc = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $prefix + '"')) -WindowStyle Hidden -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw 'Inno setup failed' }
+          $exe = 'build/release/Ghostly-Windows.exe'
+          if (Test-Path -LiteralPath $exe) { throw 'Output already exists' }
+          & "$prefix/ISCC.exe" '/DAppVersion=0.3.73' 'tools/windows/ghostly.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+          $info = (Get-Item -LiteralPath $exe).VersionInfo
+          if ($info.ProductVersion.Trim() -cne '0.3.73' -or $info.ProductName.Trim() -cne 'Ghostly VPN' -or $info.CompanyName.Trim() -cne 'Ghostly') { throw 'Wrong PE metadata' }
+          $sha = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          Write-Host "Installer Ghostly VPN 0.3.73 size=$((Get-Item -LiteralPath $exe).Length) sha256=$sha"
+          "INSTALLER_SHA=$sha" >> $env:GITHUB_ENV
+
+      - name: Attach exactly one verified installer to this draft and verify GitHub digest
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib, http.client, json, os, re, stat
+          from pathlib import Path
+
+
+          def require(ok, text):
+              if not ok:
+                  raise ValueError(text)
+
+
+          repo = "Nelxi/ghostly-vpn"
+          source = "956dfff897e2e6f710187b4b24721079fae93501"
+          rid = 480340488
+          asset = "Ghostly-Windows.exe"
+          endpoint = f"/repos/{repo}/releases/{rid}"
+          url = f"https://uploads.github.com{endpoint}/assets" + "{?name,label}"
+
+
+          def call(method, path, body=None, size=0):
+              headers = {"User-Agent": "Ghostly-Windows-Stage", "Accept": "application/vnd.github+json",
+                         "Authorization": "Bearer " + os.environ["GH_TOKEN"]}
+              if method == "POST":
+                  require(path == endpoint + "/assets?name=" + asset and body is not None, "Not a draft upload")
+                  headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(size)})
+              else:
+                  require(method == "GET" and path in (endpoint, f"/repos/{repo}/git/matching-refs/tags/v0.3.73"), "Unexpected request")
+              conn = http.client.HTTPSConnection("uploads.github.com" if body is not None else "api.github.com", timeout=180)
+              try:
+                  conn.request(method, path, body=body, headers=headers)
+                  response = conn.getresponse()
+                  require(response.status == (201 if body is not None else 200), f"GitHub status {response.status}")
+                  return json.load(response)
+              finally:
+                  conn.close()
+
+
+          def check_draft(data, uploaded=False):
+              require(data["id"] == rid and data["author"]["id"] == 166956923, "Not maintainer draft")
+              require(data["draft"] is True and data["prerelease"] is False and data["published_at"] is None, "Not an unpublished draft")
+              require(data["tag_name"] == "v0.3.73" and data["target_commitish"] == source, "Wrong release target")
+              require(data["upload_url"] == url, "Unexpected upload destination")
+              names = [entry["name"] for entry in data["assets"]]
+              require(len(set(names)) == len(names), "Duplicate assets")
+              require(set(names) <= {"Ghostly-Android.apk", asset} and ((asset in names) == uploaded), "Unexpected assets")
+              require(all(a["state"] == "uploaded" for a in data["assets"]), "Incomplete assets")
+              for a in data["assets"]:
+                  if a["name"] == "Ghostly-Android.apk":
+                      require(a["uploader"]["id"] == 166956923, "Not the approved Android uploader")
+                      require(a["size"] == 68684829 and a["digest"] == "sha256:0847599ff2edfac6003aaebbdf522439eab32b641e73fcf68e3e6a76615150cf", "Not the approved Android package")
+                  else:
+                      require(a["uploader"]["id"] == 41898282, "Not the workflow installer")
+
+
+          def check_source():
+              require(os.environ["GITHUB_REPOSITORY"] == repo and os.environ["GITHUB_REPOSITORY_ID"] == "1388949750", "Repository")
+              require(os.environ["RELEASE_SHA"] == source and os.environ["DRAFT"] == str(rid), "Wrong pins")
+              require(os.environ["GITHUB_REF"] == f"refs/heads/verify/windows-0.3.73", "Wrong ref")
+              tags = call("GET", f"/repos/{repo}/git/matching-refs/tags/v0.3.73")
+              require(isinstance(tags, list) and not any(t["ref"] == "refs/tags/v0.3.73" for t in tags), "Tag already exists")
+              check_draft(call("GET", endpoint))
+
+
+          def check_receipt(entry, size, digest):
+              require(entry["name"] == asset and entry["state"] == "uploaded", "Wrong asset")
+              require(entry["uploader"]["id"] == 41898282, "Not the workflow uploader")
+              require(entry["size"] == size and entry["digest"] == "sha256:" + digest, "GitHub size or SHA-256 mismatch")
+
+
+          def upload():
+              file = Path("build/release") / asset
+              require(stat.S_ISREG(file.lstat().st_mode), "Not a regular installer")
+              with file.open("rb") as stream:
+                  size = os.fstat(stream.fileno()).st_size
+                  require(90_000_000 <= size <= 220_000_000 and stream.read(2) == b"MZ", "Installer size or type")
+                  stream.seek(0)
+                  h = hashlib.sha256()
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      h.update(chunk)
+                  digest = h.hexdigest()
+                  require(digest == os.environ["INSTALLER_SHA"], "Changed after verification")
+                  stream.seek(0)
+                  check_source()
+                  entry = call("POST", endpoint + "/assets?name=" + asset, stream, size)
+              check_receipt(entry, size, digest)
+              result = call("GET", endpoint)
+              check_draft(result, uploaded=True)
+              remote = next(a for a in result["assets"] if a["name"] == asset)
+              check_receipt(remote, size, digest)
+              require(remote["id"] == entry["id"], "Asset was replaced")
+              print(f"Draft {rid} asset {entry['id']} verified, size={size} sha256={digest}")
+
+
+          upload()
