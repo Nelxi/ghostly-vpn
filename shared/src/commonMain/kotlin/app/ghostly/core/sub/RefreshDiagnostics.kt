@@ -1,5 +1,7 @@
 package app.ghostly.core.sub
 
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -38,12 +40,18 @@ internal class RefreshTrace(private val origin: TimeMark = TimeSource.Monotonic.
 
     private fun elapsedMs() = origin.elapsedNow().inWholeMilliseconds
 
-    fun <T> attempt(path: RefreshDiagnostics.Path, delayMs: Long, fetch: suspend () -> T): suspend () -> T {
+    fun <T> attempt(
+        path: RefreshDiagnostics.Path,
+        delayMs: Long,
+        startEarly: Deferred<Unit>? = null,
+        fetch: suspend () -> T,
+    ): suspend () -> T {
         val index = slots.size
         val slot = Slot()
         slots += slot
         return {
-            delay(delayMs)
+            if (startEarly == null) delay(delayMs)
+            else withTimeoutOrNull(delayMs) { startEarly.await() }
             // Measure one fetchOnce chain, not individual redirects, attestation requests or wire bytes.
             val start = elapsedMs()
             var outcome = RefreshDiagnostics.Outcome.FAILED
@@ -59,8 +67,10 @@ internal class RefreshTrace(private val origin: TimeMark = TimeSource.Monotonic.
         }
     }
 
-    suspend fun <T> race(attempts: List<suspend () -> T>): SubscriptionAnswer<T> =
-        raceSubscription(attempts).also { winnerIndex = it.index }
+    suspend fun <T> race(
+        attempts: List<suspend () -> T>,
+        onFailure: (Int, Throwable) -> Unit = { _, _ -> },
+    ): SubscriptionAnswer<T> = raceSubscription(attempts, onFailure).also { winnerIndex = it.index }
 
     fun snapshot(active: Boolean): RefreshDiagnostics {
         val winner = if (active) winnerIndex?.let { slots[it].result } else null

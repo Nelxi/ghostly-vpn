@@ -15,6 +15,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import app.ghostly.i18n.tr
@@ -23,7 +24,15 @@ class SubscriptionException(
     message: String,
     val definitive: Boolean = false,
     internal val summary: String? = null,
-) : Exception(message)
+) : Exception(message) {
+    internal var primaryGatewayTimeout: Boolean = false
+        private set
+
+    internal constructor(status: Int, originalResponse: Boolean) :
+        this("HTTP $status", definitive = status in 400..499) {
+        primaryGatewayTimeout = status == 504 && originalResponse
+    }
+}
 
 /**
  * Fetches subscriptions faster and more reliably than a plain GET:
@@ -123,11 +132,19 @@ class SubscriptionClient(private val platform: PlatformInfo) {
                 door(GhostlyDomains.hostOf(u), address)?.let { add(Attempt(u, it, DOOR_DELAY_MS + i * 300, Path.PINNED)) }
             }
         }
-        val answer = trace.race(attempts.map { a ->
-            trace.attempt(a.path, a.delayMs) {
+        // The first regular mirror was already scheduled. Preserve all other start times:
+        // no tunnel, pinned node or metered fallback gets an earlier start.
+        val wake = if (tunnelPort == null && attempts.getOrNull(1)?.path == Path.MIRROR &&
+            GhostlyDomains.hostOf(url) in setOf(GhostlyDomains.MAIN, GhostlyDomains.COM) &&
+            GhostlyDomains.hostOf(attempts[1].url) in setOf(GhostlyDomains.MAIN, GhostlyDomains.COM)
+        ) CompletableDeferred<Unit>() else null
+        val answer = trace.race(attempts.mapIndexed { i, a ->
+            trace.attempt(a.path, a.delayMs, if (i == 1) wake else null) {
                 fetchOnce(a.client, a.url, idPrefix, if (mihomo) mihomoUserAgent else userAgent)
             }
-        })
+        }) { index, error ->
+            if (index == 0 && error is SubscriptionException && error.primaryGatewayTimeout) wake?.complete(Unit)
+        }
         answer.value.copy(ownAddressFailed = attempts[answer.index].url != url &&
             attempts.indices.filter { attempts[it].url == url }.all { it in answer.failed })
     }
@@ -158,10 +175,12 @@ class SubscriptionClient(private val platform: PlatformInfo) {
         val body = response.bodyAsText()
         if (!response.status.isSuccess()) {
             // Error bodies can echo the subscription URL, credentials or a challenge.
-            throw SubscriptionException(
-                "HTTP ${response.status.value}",
-                definitive = response.status.value in 400..499,
-            )
+            val status = response.status.value
+            val original = status == 504 && !attested && response.call.request.url.let { responder ->
+                responder.protocol == io.ktor.http.URLProtocol.HTTPS && responder.port == 443 &&
+                    responder.user == null && responder.password == null && responder == io.ktor.http.Url(url.trim())
+            }
+            throw SubscriptionException(status, original)
         }
         val headers = response.headers.entries().associate { (k, v) -> k.lowercase() to v.joinToString(", ") }
         val parsed = SubscriptionParser.parse(body, headers, idPrefix)

@@ -9,7 +9,10 @@ import kotlinx.coroutines.launch
 internal data class SubscriptionAnswer<T>(val index: Int, val value: T, val failed: Set<Int>)
 
 /** Only a usable subscription wins. An error on one route must not cancel the other routes. */
-internal suspend fun <T> raceSubscription(attempts: List<suspend () -> T>): SubscriptionAnswer<T> = coroutineScope {
+internal suspend fun <T> raceSubscription(
+    attempts: List<suspend () -> T>,
+    onFailure: (Int, Throwable) -> Unit = { _, _ -> },
+): SubscriptionAnswer<T> = coroutineScope {
     require(attempts.isNotEmpty())
     val results = Channel<Pair<Int, Result<T>>>(attempts.size)
     val jobs = attempts.mapIndexed { index, attempt ->
@@ -34,7 +37,10 @@ internal suspend fun <T> raceSubscription(attempts: List<suspend () -> T>): Subs
                 return@coroutineScope SubscriptionAnswer(index, result.getOrThrow(), failed.toSet())
             }
             failed += index
-            errors += result.exceptionOrNull()!!
+            val error = result.exceptionOrNull()!!
+            errors += error
+            // Only wake a fallback after the collector has recorded the failed route.
+            onFailure(index, error)
         }
         throw FetchErrors.combine(errors)
     } finally {
