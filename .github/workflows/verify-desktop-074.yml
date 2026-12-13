@@ -1,0 +1,93 @@
+name: Desktop 0.3.74 build and package checks
+on:
+  push:
+    branches:
+      - verify/desktop-0.3.74
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest        # Apple Silicon
+            kind: mac
+            suffix: macOS-AppleSilicon
+          - os: macos-15-intel      # Intel (macos-13 runners were retired)
+            kind: mac
+            suffix: macOS-Intel
+          - os: ubuntu-22.04        # glibc old enough for most distros
+            kind: linux
+            suffix: Linux
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: v0.3.74
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9169ea458e0d9153b6a280545ca74309a309cef8
+          persist-credentials: false
+      - name: Verify the exact release commit and tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "9169ea458e0d9153b6a280545ca74309a309cef8"
+          test "$(git rev-parse 'HEAD^{tree}')" = "b61f412472be0b4d898fc02c8992a7b0ae3c71d2"
+          grep -Fx 'val ghostlyVersion = "0.3.74"' desktopApp/build.gradle.kts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Linux packaging tools
+        if: matrix.kind == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot
+
+      - name: macOS disk image
+        if: matrix.kind == 'mac'
+        run: |
+          ./gradlew :desktopApp:packageDmg --console=plain
+          mkdir -p out
+          cp "$(find desktopApp/build/compose/binaries/main/dmg -name '*.dmg' | head -1)" "out/Ghostly-${{ matrix.suffix }}.dmg"
+
+      - name: Linux packages
+        if: matrix.kind == 'linux'
+        run: |
+          ./gradlew :desktopApp:packageDeb :desktopApp:packageRpm :desktopApp:createDistributable --console=plain
+          mkdir -p out
+          cp "$(find desktopApp/build/compose/binaries/main/deb -name '*.deb' | head -1)" out/Ghostly-Linux.deb
+          cp "$(find desktopApp/build/compose/binaries/main/rpm -name '*.rpm' | head -1)" out/Ghostly-Linux.rpm
+          tar -C desktopApp/build/compose/binaries/main/app -czf out/Ghostly-Linux.tar.gz Ghostly
+
+      - name: Arch PKGBUILD + Gentoo ebuild
+        if: matrix.kind == 'linux'
+        run: |
+          VER="${TAG#v}"
+          SUM="$(sha256sum out/Ghostly-Linux.tar.gz | cut -d' ' -f1)"
+          sed -e "s/@VERSION@/$VER/g" -e "s/@SHA256@/$SUM/g" packaging/arch/PKGBUILD.in > out/PKGBUILD
+          cp packaging/gentoo/net-vpn/ghostly-bin/ghostly-bin.ebuild.in "out/ghostly-bin-$VER.ebuild"
+          head -40 out/PKGBUILD
+
+      - name: Verify packaged executable modes and platform metadata
+        run: python3 tools/release/check-desktop.py "${{ matrix.suffix }}"
+
+      - name: SHA-256
+        run: |
+          cd out
+          if command -v sha256sum >/dev/null; then sha256sum * > "SHA256-${{ matrix.suffix }}.txt"; else shasum -a 256 * > "SHA256-${{ matrix.suffix }}.txt"; fi
+          cat SHA256-*.txt
+
+      - name: Verify package checksums
+        shell: bash
+        run: |
+          cd out
+          if command -v sha256sum >/dev/null; then sha256sum -c SHA256-*.txt; else shasum -a 256 -c SHA256-*.txt; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-0.3.74-${{ matrix.suffix }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
