@@ -1,4 +1,8 @@
 ﻿import java.net.URI
+import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
@@ -158,8 +162,37 @@ val fetchMihomoCore = tasks.register<FetchMihomoDesktop>("fetchMihomoCore") {
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(fetchXrayCore, fetchMihomoCore) }
 
+// Compose copies app resources without retaining POSIX mode bits. Fix the final
+// jpackage app image before tar, DEB, RPM or DMG packaging.
+if (hostOs == "linux" || hostOs == "macos") {
+    val resources = if (hostOs == "macos") "Ghostly.app/Contents/app/resources" else "Ghostly/lib/app/resources"
+    val staged = layout.buildDirectory.dir("compose/binaries/main/app/$resources")
+    tasks.matching { it.name == "createDistributable" }.configureEach {
+        doLast {
+            val root = staged.get().asFile.toPath()
+            val mode = PosixFilePermissions.fromString("rwxr-xr-x")
+            for (name in listOf("xray", "prizrak-core")) {
+                val path = root.resolve(name)
+                check(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) { "Missing packaged core: $path" }
+                Files.setPosixFilePermissions(path, mode)
+                check(Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS) == mode) { "Wrong mode: $path" }
+            }
+        }
+    }
+}
+
+// On Linux the standalone Debian/RPM tasks would otherwise stage a second copy
+// without executable bits. Reuse the same, already verified image as the tar.
+if (hostOs == "linux") {
+    val packagedImage = layout.buildDirectory.dir("compose/binaries/main/app/Ghostly")
+    tasks.withType<AbstractJPackageTask>().matching { it.name == "packageDeb" || it.name == "packageRpm" }.configureEach {
+        dependsOn("createDistributable")
+        appImage.set(packagedImage)
+    }
+}
+
 /** The one place to bump the desktop version (Windows/Linux use it as is, macOS as 1.x.y). */
-val ghostlyVersion = "0.3.72"
+val ghostlyVersion = "0.3.73"
 
 compose.desktop {
     application {

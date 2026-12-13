@@ -4,6 +4,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -432,7 +433,8 @@ private fun MainSettings(controller: GhostlyController, contentPadding: PaddingV
                 }
             }
             ToggleRow(tr("Меньше анимаций"), tr("Спокойнее и экономнее для батареи"), s.reduceMotion, Icons.Rounded.Animation) { v -> set { it.copy(reduceMotion = v) } }
-            ToggleRow(tr("Снег"), tr("Зимой над ночным морем идёт снег"), s.snow, Icons.Rounded.AcUnit) { v -> set { it.copy(snow = v) } }
+            ToggleRow(tr("Снег"), tr("Зимой над ночным морем идёт снег"), s.snow, Icons.Rounded.AcUnit) { set { it.copy(snow = !it.snow) } }
+            ToggleRow(tr("Дождь"), tr("Капли дождя и круги на воде"), s.rain, Icons.Rounded.WaterDrop) { set { it.copy(rain = !it.rain) } }
             controller.platform.stage?.let { stage ->
                 ToggleRow(
                     tr("Сцена"), tr("Призрак подпевает музыке, которая играет {0}, а интерфейс светится и движется в её ритме и настроении", stage.whereLabel),
@@ -1044,7 +1046,7 @@ private fun AboutPage(controller: GhostlyController, contentPadding: PaddingValu
                 SettingRow(tr("Проверить обновления"), last ?: tr("Скачиваются с нашего сервера и проверяются по SHA-256"), Icons.Rounded.Refresh, onClick = { controller.checkUpdates(manual = true) }) { Chevron() }
             }
             SettingRow(tr("Исходный код"), tr("Открытый проект на GitHub · GPL-3.0"), Icons.Rounded.Code, onClick = { controller.platform.openUrl(GITHUB_URL) }) { Chevron() }
-            SettingRow(tr("Сайт"), app.ghostly.core.sub.GhostlyDomains.MAIN, Icons.Rounded.Language, onClick = { controller.platform.openUrl("https://" + app.ghostly.core.sub.GhostlyDomains.MAIN) }) { Chevron() }
+            SettingRow(tr("Сайт"), app.ghostly.core.sub.GhostlyDomains.COM, Icons.Rounded.Language, onClick = { controller.platform.openUrl("https://" + app.ghostly.core.sub.GhostlyDomains.COM) }) { Chevron() }
         }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {

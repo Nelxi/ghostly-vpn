@@ -834,6 +834,8 @@
  "Включены белые списки — подключаюсь через «{0}»": "Oq ro'yxatlar yoqilgan — «{0}» orqali ulanmoqdaman",
  "Белых списков нет — подключаюсь через «{0}»": "Oq ro'yxatlar yo'q — «{0}» orqali ulanmoqdaman",
  "Обычные серверы не отвечают в этой сети — перешла на «{0}»": "Bu tarmoqda oddiy serverlar javob bermayapti — «{0}» ga o'tdim",
+ "Дождь": "Yomg‘ir",
+ "Капли дождя и круги на воде": "Yomg‘ir tomchilari va suv yuzidagi halqalar",
  "Снег": "Qor",
  "Зимой над ночным морем идёт снег": "Qishda tungi dengiz ustida qor yog'adi",
  "Мобильная сеть": "Mobil tarmoq",

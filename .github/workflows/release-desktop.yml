@@ -73,6 +73,9 @@ jobs:
           cp packaging/gentoo/net-vpn/ghostly-bin/ghostly-bin.ebuild.in "out/ghostly-bin-$VER.ebuild"
           head -40 out/PKGBUILD
 
+      - name: Verify packaged executable modes and platform metadata
+        run: python3 tools/release/check-desktop.py "${{ matrix.suffix }}"
+
       - name: SHA-256
         run: |
           cd out

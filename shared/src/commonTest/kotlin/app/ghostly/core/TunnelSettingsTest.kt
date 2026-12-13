@@ -9,6 +9,18 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 
 class TunnelSettingsTest {
+    @Test fun precipitationIsBackwardCompatibleAndNeverReconnects() {
+        val serializer = AppSettings.serializer()
+        val old = JsonX.decodeFromString(serializer, """{"snow":false}""")
+        assertEquals(false, old.snow)
+        assertEquals(true, old.rain)
+        for (snow in listOf(false, true)) for (rain in listOf(false, true)) {
+            val s = old.copy(snow = snow, rain = rain)
+            assertEquals(s, JsonX.decodeFromString(serializer, JsonX.encodeToString(serializer, s)))
+            assertEquals(old.tunnelSettings(), s.tunnelSettings())
+        }
+    }
+
     @Test fun behaviorAndUpdatePreferencesNeverRebuildTheTunnel() {
         val s = AppSettings()
         assertEquals(s.tunnelSettings(), s.copy(autoCheckUpdates = false, autoInstallUpdates = false,

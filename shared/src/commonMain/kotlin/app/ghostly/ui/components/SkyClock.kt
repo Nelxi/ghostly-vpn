@@ -79,6 +79,13 @@ internal enum class Weather { CLEAR, RAIN, SNOW }
 /** Weather of one stretch of time and how strong it is right now (0 … 1, it comes and goes smoothly). */
 internal class WeatherNow(val kind: Weather, val amount: Float)
 
+/** Apply local preferences before drawing precipitation or any of its lighting and water effects. */
+internal class Precipitation(private val snow: Boolean, private val rain: Boolean) {
+    fun rainAt(wx: WeatherNow): Float = if (rain && wx.kind == Weather.RAIN) wx.amount else 0f
+    fun snowAt(wx: WeatherNow): Float = if (snow && wx.kind == Weather.SNOW) wx.amount else 0f
+    fun flakes(design: Float, scheduled: Float): Float = if (snow) maxOf(design, scheduled * 1.6f) else 0f
+}
+
 /** Each stretch of weather lasts this long; rain and snow come and go at random between them. */
 internal const val WEATHER_SLOT_MS = 25 * MINUTE_MS
 private const val WEATHER_FADE_MS = 3 * MINUTE_MS

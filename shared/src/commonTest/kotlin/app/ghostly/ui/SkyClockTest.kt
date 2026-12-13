@@ -3,7 +3,9 @@ package app.ghostly.ui
 import app.ghostly.ui.components.SUNRISE_MIN
 import app.ghostly.ui.components.SUNSET_MIN
 import app.ghostly.ui.components.WEATHER_SLOT_MS
+import app.ghostly.ui.components.Precipitation
 import app.ghostly.ui.components.Weather
+import app.ghostly.ui.components.WeatherNow
 import app.ghostly.ui.components.dayLight
 import app.ghostly.ui.components.minuteOfDay
 import app.ghostly.ui.components.weatherAt
@@ -14,6 +16,22 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SkyClockTest {
+    @Test
+    fun switchesOverrideScheduledWeatherAndDesignIndependently() {
+        for (snow in listOf(false, true)) for (rain in listOf(false, true)) {
+            val p = Precipitation(snow, rain)
+            for (kind in Weather.entries) {
+                val wx = WeatherNow(kind, 0.75f)
+                val scheduled = if (snow && kind == Weather.SNOW) 0.75f else 0f
+                assertEquals(scheduled, p.snowAt(wx))
+                assertEquals(if (rain && kind == Weather.RAIN) 0.75f else 0f, p.rainAt(wx))
+                for (design in listOf(0f, 1f, 2.5f)) {
+                    assertEquals(if (snow) maxOf(design, scheduled * 1.6f) else 0f, p.flakes(design, p.snowAt(wx)))
+                }
+            }
+        }
+    }
+
 
     @Test
     fun noonIsBrightAndMidnightIsDark() {

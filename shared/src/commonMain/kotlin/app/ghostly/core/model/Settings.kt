@@ -252,6 +252,8 @@ data class AppSettings(
     /** The Windows TCP auto-tuning tip was closed: don't offer it again. */
     val tcpTipDismissed: Boolean = false,
     val language: String = "system",
+    /** Scheduled rain and its ripples. Existing installations retain the original weather. */
+    val rain: Boolean = true,
 ) {
 
     /** One-time move to [RuApps] around the VPN. An "only these apps" list is the user's own and stays. */

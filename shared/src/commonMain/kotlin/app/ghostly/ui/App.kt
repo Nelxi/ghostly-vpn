@@ -266,6 +266,9 @@ fun GhostlyApp(controller: GhostlyController) {
 
         val stage = app.ghostly.ui.stage.rememberStage(controller, settings.stageMode)
         val night = remember { NightState() }
+        val precipitation = remember(settings.snow, settings.rain) {
+            app.ghostly.ui.components.Precipitation(settings.snow, settings.rain)
+        }
         val orb = when (state) {
             is VpnState.Connected -> OrbState.CONNECTED
             VpnState.Connecting, VpnState.Disconnecting -> OrbState.CONNECTING
@@ -278,7 +281,7 @@ fun GhostlyApp(controller: GhostlyController) {
             !onboarded -> ONBOARDING
             else -> tab
         }
-        androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.stage.LocalStage provides stage, app.ghostly.ui.screens.LocalSubscriptionNav provides subNav, LocalNight provides night, app.ghostly.ui.theme.LocalSnow provides if (settings.snow) design.snow else 0f) {
+        androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.stage.LocalStage provides stage, app.ghostly.ui.screens.LocalSubscriptionNav provides subNav, LocalNight provides night, app.ghostly.ui.theme.LocalPrecipitation provides precipitation) {
         // A banned subscription (`ghostly-block`; GHOSTLY_DEMO=ban previews it): the night turns blood-red,
         // the ghost glares and a dark ambient loops under the UI sounds' volume.
         val banned = controller.platform.demo?.takeIf { it == "ban" || it.startsWith("ban:") }?.let { it.substringAfter("ban:", "revoked") }

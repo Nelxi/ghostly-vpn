@@ -102,8 +102,10 @@ object Motion {
 val LocalGhostColors = staticCompositionLocalOf { GhostColors() }
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
-/** How much snow falls on the night scene: 0 = off (settings × design.json `snow`). */
-val LocalSnow = staticCompositionLocalOf { 0f }
+/** User choices apply to both scheduled weather and the remote design. */
+internal val LocalPrecipitation = androidx.compose.runtime.compositionLocalOf {
+    app.ghostly.ui.components.Precipitation(snow = true, rain = true)
+}
 
 /** Server-tunable look (see RemoteDesign). */
 val LocalDesign = androidx.compose.runtime.compositionLocalOf { app.ghostly.core.design.DesignTokens() }

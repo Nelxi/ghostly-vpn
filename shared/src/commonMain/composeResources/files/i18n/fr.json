@@ -834,6 +834,8 @@
  "Включены белые списки — подключаюсь через «{0}»": "Listes blanches actives — connexion via « {0} »",
  "Белых списков нет — подключаюсь через «{0}»": "Pas de listes blanches — connexion via « {0} »",
  "Обычные серверы не отвечают в этой сети — перешла на «{0}»": "Les serveurs normaux ne répondent pas sur ce réseau — passage à « {0} »",
+ "Дождь": "Pluie",
+ "Капли дождя и круги на воде": "Gouttes de pluie et ronds dans l’eau",
  "Снег": "Neige",
  "Зимой над ночным морем идёт снег": "En hiver, la neige tombe sur la mer nocturne",
  "Мобильная сеть": "Réseau mobile",

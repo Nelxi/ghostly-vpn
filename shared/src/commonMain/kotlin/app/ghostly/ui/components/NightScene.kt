@@ -617,24 +617,32 @@ private class AuroraMesh {
     private val indices = ArrayList<Int>()
     private val paint = Paint()
 
-    fun clear() { points.clear(); textures.clear(); colors.clear(); indices.clear() }
+    // UVs and triangle indices depend only on the strip number. Retain the longest
+    // prefix this scene has seen; only geometry and opacity change between curtains.
+    fun clear() { points.clear(); colors.clear() }
 
     fun column(x: Float, top: Float, height: Float, alpha: Float) {
         val i = points.size
         points.add(Offset(x, top)); points.add(Offset(x + 1f, top))
         points.add(Offset(x + 1f, top + height)); points.add(Offset(x, top + height))
-        textures.add(Offset.Zero); textures.add(Offset(1f, 0f))
-        textures.add(Offset(1f, 1f)); textures.add(Offset(0f, 1f))
+        if (i == textures.size) {
+            textures.add(Offset.Zero); textures.add(Offset(1f, 0f))
+            textures.add(Offset(1f, 1f)); textures.add(Offset(0f, 1f))
+            indices.add(i); indices.add(i + 1); indices.add(i + 2)
+            indices.add(i); indices.add(i + 2); indices.add(i + 3)
+        }
         val color = Color.White.copy(alpha = alpha)
         repeat(4) { colors.add(color) }
-        indices.add(i); indices.add(i + 1); indices.add(i + 2)
-        indices.add(i); indices.add(i + 2); indices.add(i + 3)
     }
 
     fun draw(canvas: androidx.compose.ui.graphics.Canvas, brush: Brush) {
         if (points.isEmpty()) return
         brush.applyTo(Size(1f, 1f), paint, 1f)
-        canvas.drawVertices(Vertices(VertexMode.Triangles, points, textures, colors, indices), BlendMode.Modulate, paint)
+        val n = points.size
+        val vertices = Vertices(
+            VertexMode.Triangles, points, textures.subList(0, n), colors, indices.subList(0, n / 4 * 6),
+        )
+        canvas.drawVertices(vertices, BlendMode.Modulate, paint)
     }
 }
 
@@ -683,7 +691,7 @@ fun NightScene(
     val c = Ghost.colors
     val reduce = LocalReduceMotion.current
     val design = LocalDesign.current
-    val snowAmount = app.ghostly.ui.theme.LocalSnow.current
+    val precipitation = app.ghostly.ui.theme.LocalPrecipitation.current
     val crystal = remember { snowCrystal(96) }
     val stage = app.ghostly.ui.stage.LocalStage.current
     val time = LocalAmbientTime.current
@@ -817,8 +825,8 @@ fun NightScene(
             val wx = weatherAt(wall)
             val dayK = dl.day
             val nightK = 1f - dayK
-            val rain = if (wx.kind == Weather.RAIN) wx.amount else 0f
-            val snowW = if (wx.kind == Weather.SNOW) wx.amount else 0f
+            val rain = precipitation.rainAt(wx)
+            val snowW = precipitation.snowAt(wx)
             val overcast = max(rain, snowW * 0.8f)
             // Off the tunnel the day is grey too (lighter than the night); colour comes with the connection.
             val vivid = 0.35f + 0.65f * e
@@ -831,7 +839,7 @@ fun NightScene(
             val goldMid = lerp(DUSK_SKY_MID, DAWN_SKY_MID, dl.morning)
             val goldHorizon = lerp(DUSK_SKY_HORIZON, DAWN_SKY_HORIZON, dl.morning)
             val starK = nightK * (1f - 0.85f * overcast)
-            val snowAmt = max(snowAmount, snowW * 1.6f)
+            val snowAmt = precipitation.flakes(design.snow, snowW)
 
             // ---- the shot (moving between pages)
             // The page changed in this very frame, before the move's clock was reset: hold the shot where it

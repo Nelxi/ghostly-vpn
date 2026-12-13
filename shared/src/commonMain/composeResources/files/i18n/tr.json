@@ -834,6 +834,8 @@
  "Включены белые списки — подключаюсь через «{0}»": "Beyaz listeler açık — «{0}» üzerinden bağlanılıyor",
  "Белых списков нет — подключаюсь через «{0}»": "Beyaz liste yok — «{0}» üzerinden bağlanılıyor",
  "Обычные серверы не отвечают в этой сети — перешла на «{0}»": "Normal sunucular bu ağda yanıt vermiyor — «{0}» sunucusuna geçildi",
+ "Дождь": "Yağmur",
+ "Капли дождя и круги на воде": "Yağmur damlaları ve sudaki halkalar",
  "Снег": "Kar",
  "Зимой над ночным морем идёт снег": "Kışın gece denizinin üzerine kar yağar",
  "Мобильная сеть": "Mobil ağ",

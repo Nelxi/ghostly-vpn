@@ -9,7 +9,7 @@ fun AppSettings.tunnelSettings(): AppSettings = copy(
     accent = AppSettings().accent, haptics = true, reduceMotion = false, language = "",
     autoUpdateSubs = true, autoConnect = false, startOnBoot = false, pingUrl = "",
     hapticStrength = 0f, monet = false, blockCheck = false, sounds = false, soundVolume = 0f, stageMode = false,
-    snow = true, tcpTipDismissed = false, wallpaperAccent = false, customAccent = 0,
+    snow = true, rain = true, tcpTipDismissed = false, wallpaperAccent = false, customAccent = 0,
     pingMethod = PingMethod.PROXY_GET, mihomoPingMethod = PingMethod.PROXY_GET,
     autoCheckUpdates = true, autoInstallUpdates = true, autoUpdateWifiOnly = true,
     autoReconnect = true, autoFailover = true, smartGuard = true, saveWhitelist = true, qualityReports = true,
