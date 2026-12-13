@@ -1,0 +1,107 @@
+name: Android 0.3.75 unsigned candidates
+on:
+  push:
+    branches:
+      - verify/android-0.3.75
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bf049b8e26f9b4385c0d9314788381aa57012a8c
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Confirm source and run shared tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = bf049b8e26f9b4385c0d9314788381aa57012a8c
+          test "$(git rev-parse HEAD^{tree})" = 8fb7708dd146e16d22f2fdfe76c71a10e26b81b1
+          test ! -f keystore.properties
+          ./gradlew :shared:jvmTest --console=plain
+      - name: Build unsigned candidates (no release, debug or CI signing)
+        run: |
+          set -euo pipefail
+          cat >"$RUNNER_TEMP/unsigned.gradle" <<'GROOVY'
+          gradle.beforeProject { p ->
+            if (p.path == ':androidApp') {
+              p.pluginManager.withPlugin('com.android.application') {
+                def ac = p.extensions.getByName('androidComponents')
+                def disableSigning = { dsl ->
+                  dsl.buildTypes.getByName('release').signingConfig = null
+                  kotlin.Unit.INSTANCE
+                }
+                if (ac.class.methods.any { m -> m.name == 'finalizeDsl' && m.parameterTypes.toList() == [org.gradle.api.Action] }) {
+                  ac.finalizeDsl(disableSigning as org.gradle.api.Action)
+                } else {
+                  ac.finalizeDsl(disableSigning as kotlin.jvm.functions.Function1)
+                }
+              }
+            }
+          }
+          GROOVY
+          ./gradlew :androidApp:assembleRelease --no-configuration-cache --console=plain -I "$RUNNER_TEMP/unsigned.gradle"
+          git diff --exit-code HEAD
+      - name: Confirm artifact count, version, package and signing state
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          test -x "$tools"
+          aapt="$(dirname "$tools")/aapt"
+          test -x "$aapt"
+          mkdir -p "$RUNNER_TEMP/apks"
+          cd androidApp/build/outputs/apk/release
+          shopt -s nullglob
+          for variant in arm64-v8a armeabi-v7a x86 x86_64 universal; do
+            files=( *-"$variant"-release-unsigned.apk )
+            test "${#files[@]}" -eq 1
+            apk="${files[0]}"
+            if "$tools" verify "$apk"; then echo "Unexpected signature"; exit 1; fi
+            "$aapt" dump badging "$apk" > "$RUNNER_TEMP/package-info"
+            grep -F "package: name='app.ghostly.vpn' versionCode='107' versionName='0.3.75'" "$RUNNER_TEMP/package-info"
+            grep -F "native-code:" "$RUNNER_TEMP/package-info"
+            python3 - "$apk" "$variant" <<'PY'
+          import sys, zipfile, struct
+          apk, variant = sys.argv[1:]
+          spec = {'arm64-v8a': (2,183), 'armeabi-v7a': (1,40), 'x86': (1,3), 'x86_64': (2,62)}
+          with zipfile.ZipFile(apk) as z:
+              files = z.namelist()
+              assert z.testzip() is None and len(files) == len(set(files))
+              expected = set(spec) if variant == 'universal' else {variant}
+              assert {f.split('/')[1] for f in files if f.startswith('lib/') and f.endswith('.so')} == expected
+              for abi in expected:
+                  for core in ('libgojni.so', 'libbridge.so', 'libclash.so'):
+                      with z.open(f'lib/{abi}/{core}') as lib:
+                          head = lib.read(20)
+                          assert head[:4] == bytes.fromhex("7f454c46")
+                          assert (head[4],struct.unpack_from('<H',head,18)[0]) == spec[abi]
+              assert not any(n.upper().startswith('META-INF/') and n.upper().endswith(('.RSA','.DSA','.EC','.SF')) for n in files)
+              with open(apk,'rb') as raw:
+                  raw.seek(z.start_dir-16)
+                  assert raw.read(16) != b'APK Sig Block 42'
+              print(variant, 'unsigned embedded cores verified', 3*len(expected))
+          PY
+            cp "$apk" "$RUNNER_TEMP/apks/"
+          done
+          cd "$RUNNER_TEMP/apks"
+          sha256sum *.apk > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-android-release-candidate
+          if-no-files-found: error
+          compression-level: 0
+          path: ${{ runner.temp }}/apks/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shared-test-results
+          path: shared/build/test-results/jvmTest
