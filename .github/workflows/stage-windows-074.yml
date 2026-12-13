@@ -1,0 +1,164 @@
+name: Windows x64 artifacts 0.3.74
+on:
+  push:
+    branches:
+      - verify/windows-0.3.74
+permissions:
+  contents: read
+concurrency: ghostly-win-0.3.74
+jobs:
+  installer:
+    if: github.repository_id == '1388949750' && github.actor_id == '166956923' && (github.event.before == '9169ea458e0d9153b6a280545ca74309a309cef8' || (github.event.created && github.event.before == '0000000000000000000000000000000000000000')) && !github.event.deleted && !github.event.forced
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      RELEASE_SHA: 9169ea458e0d9153b6a280545ca74309a309cef8
+      RELEASE_TREE: b61f412472be0b4d898fc02c8992a7b0ae3c71d2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Require only this staging workflow above the exact release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Ref changed' }
+          if ((git show --format=%P -s HEAD) -cne $env:RELEASE_SHA) { throw 'Wrong parent' }
+          $paths = @(git diff --name-only $env:RELEASE_SHA HEAD)
+          if ($paths.Count -ne 1 -or $paths[0] -cne '.github/workflows/stage-windows-074.yml') { throw 'Unexpected changes' }
+          git checkout --detach $env:RELEASE_SHA
+          if ((git rev-parse HEAD) -cne $env:RELEASE_SHA -or (git rev-parse 'HEAD^{tree}') -cne $env:RELEASE_TREE) { throw 'Wrong source' }
+          if (git status --porcelain) { throw 'Dirty checkout' }
+          Write-Host "Release source $env:RELEASE_SHA tree $env:RELEASE_TREE"
+
+      - name: Windows regression tests and application image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:JAVA_HOME = $env:JAVA_HOME_21_X64
+          if (-not (Test-Path -LiteralPath "$env:JAVA_HOME\bin\jpackage.exe")) { throw 'No x64 JDK 21' }
+          ./gradlew.bat --no-daemon --no-build-cache :desktopApp:test :desktopApp:createDistributable --console=plain
+          if ($LASTEXITCODE -ne 0) { throw 'Windows tests or packaging failed' }
+          $results = @(Get-ChildItem desktopApp/build/test-results/test -Filter 'TEST-*.xml')
+          if ($results.Count -eq 0) { throw 'Missing regression results' }
+          $passed = 0
+          foreach ($file in $results) {
+            $suite = ([xml](Get-Content -Raw -LiteralPath $file.FullName)).testsuite
+            if ([int]$suite.errors -or [int]$suite.failures) { throw 'Regression failed' }
+            $passed += ([int]$suite.tests - [int]$suite.skipped)
+          }
+          if ($passed -lt 1) { throw 'All tests skipped' }
+          Write-Host "Regression tests passed: $passed"
+
+      - name: Verify image and package both x64 formats
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $image = 'desktopApp/build/compose/binaries/main/app/Ghostly'
+          $cfg = Get-Content -LiteralPath "$image/app/Ghostly.cfg"
+          if ((($cfg -like 'java-options=-Djpackage.app-version=*') -join ',') -cne 'java-options=-Djpackage.app-version=0.3.74') { throw 'Wrong image version' }
+          if ($cfg -cnotcontains 'app.mainclass=app.ghostly.desktop.MainKt') { throw 'Wrong entry point' }
+          foreach ($name in @('Ghostly.exe','runtime/bin/server/jvm.dll')) {
+            $stream = [IO.File]::OpenRead((Join-Path $PWD "$image/$name"))
+            try {
+              $reader = [IO.BinaryReader]::new($stream)
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Missing MZ' }
+              $stream.Position = 60
+              $stream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Wrong PE type' }
+            } finally { $stream.Dispose() }
+          }
+          $pins = @{
+            'xray.exe' = '0d0fc0ea2b05641acb78c01fc36ad694e7b029861b2d5eb93da0e3e9fda9a98f'
+            'prizrak-core.exe' = '7f75f480edfd096d0ae366023d53ad2f1d0dc41d2c91fce2cd5191f2d3438400'
+            'wintun.dll' = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
+            'geoip.dat' = '4149e607530f91da697bad4696f8c59f0a475af38e69405e4124438c9886c721'
+            'geosite.dat' = '2064a1a4074e145d5022ac49f2c30341e7b7cb6c7948da4fdca973b3fa8411b2'
+          }
+          foreach ($name in $pins.Keys) {
+            if ((Get-FileHash -LiteralPath "$image/app/resources/$name" -Algorithm SHA256).Hash -ne $pins[$name]) { throw "Resource hash mismatch: $name" }
+          }
+          git diff --exit-code HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source changed' }
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $prefix = Join-Path $env:RUNNER_TEMP 'inno'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash -LiteralPath $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno compiler distribution mismatch' }
+          if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'Valid') { throw 'Inno signature rejected' }
+          $proc = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $prefix + '"')) -WindowStyle Hidden -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw 'Inno setup failed' }
+          $exe = 'build/release/Ghostly-Windows.exe'
+          if (Test-Path -LiteralPath $exe) { throw 'Output already exists' }
+          if ((Test-Path -LiteralPath 'build/portable') -or (Test-Path -LiteralPath 'build/release/Ghostly-Windows-Portable.zip')) { throw 'Stale package stage' }
+          & ./tools/windows/build-installer.ps1 -Iscc "$prefix/ISCC.exe" -ReuseAppImage
+          if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
+          $info = (Get-Item -LiteralPath $exe).VersionInfo
+          if ($info.ProductVersion.Trim() -cne '0.3.74' -or $info.ProductName.Trim() -cne 'Ghostly VPN' -or $info.CompanyName.Trim() -cne 'Ghostly') { throw 'Wrong PE metadata' }
+
+      - name: Match every portable file to the tested x64 image and print both digests
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, stat, zipfile
+          def digest(file):
+              d=hashlib.sha256()
+              for chunk in iter(lambda:file.read(1024*1024),b''):d.update(chunk)
+              return d.hexdigest()
+
+          def validate(img,archive):
+              expected={'Ghostly/'+f.relative_to(img).as_posix():f for f in img.rglob('*') if f.is_file()}
+              marker='Ghostly/portable'
+              readme='Ghostly/README.txt'
+              assert not {marker,readme}.intersection(expected)
+              assert {'Ghostly/Ghostly.exe','Ghostly/app/Ghostly.cfg','Ghostly/runtime/bin/server/jvm.dll'}<=expected.keys()
+              allowed=set(expected)|{marker,readme}
+              dirs={part+'/' for name in allowed for part in ('/'.join(name.split('/')[:i]) for i in range(1,len(name.split('/'))))}
+              with zipfile.ZipFile(archive) as z:
+                  seen=set()
+                  found=set()
+                  for f in z.infolist():
+                      name=f.filename
+                      assert name.casefold() not in seen and not stat.S_ISLNK(f.external_attr>>16)
+                      seen.add(name.casefold())
+                      if f.is_dir():
+                          assert name in dirs and f.file_size==0
+                          continue
+                      assert name in allowed and not f.flag_bits&1
+                      found.add(name)
+                      if name in expected:
+                          src=expected[name]
+                          assert f.file_size==src.stat().st_size
+                          with src.open('rb') as a,z.open(f) as b: assert digest(a)==digest(b)
+                      else:
+                          assert 0<f.file_size<16384
+                          body=z.read(f).decode('utf-8-sig').strip()
+                          if name==marker:assert body=='Ghostly portable 0.3.74'
+                          else: assert body.startswith('Ghostly VPN 0.3.74') and 'Ghostly.exe' in body
+                  assert found==allowed
+              return len(expected)
+
+          if __name__=='__main__':
+              if not __debug__:raise SystemExit('Python optimization disabled validation')
+              folder=Path('build/release')
+              setup=folder/'Ghostly-Windows.exe'
+              archive=folder/'Ghostly-Windows-Portable.zip'
+              assert {setup,archive}==set(folder.iterdir())
+              count=validate(Path('desktopApp/build/compose/binaries/main/app/Ghostly'),archive)
+              print('Portable verified against application image:', count, 'files and marker/readme')
+              for f in (setup,archive):
+                  with f.open('rb') as s:print(f.name,'size',f.stat().st_size,'sha256',digest(s))
+
+      - name: Save verified installer and portable only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ghostly-windows-0.3.74-x64
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: false
+          path: |
+            build/release/Ghostly-Windows.exe
+            build/release/Ghostly-Windows-Portable.zip
