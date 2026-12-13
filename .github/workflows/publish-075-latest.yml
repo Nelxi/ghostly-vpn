@@ -1,0 +1,85 @@
+name: Publish verified Ghostly VPN 0.3.75
+on:
+  push:
+    branches:
+      - release-gate/0.3.75-latest
+permissions:
+  contents: write
+concurrency:
+  group: ghostly-promotion-0-3-74
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ github.repository == 'Nelxi/ghostly-vpn' && github.actor == 'Nelxi' && github.event.created && !github.event.deleted && !github.event.forced }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify the exact inventory and promote only this release
+        env:
+          GH_REPO: Nelxi/ghostly-vpn
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          if not __debug__: raise RuntimeError('Python checks required')
+          release = 480539027
+          tag = 'v0.3.75'
+          commit = 'bf049b8e26f9b4385c0d9314788381aa57012a8c'
+          mode = 'latest'
+          attempt = 'latest'
+          expected = json.loads(r'''{"Ghostly-Android-armv7.apk":[69278763,"sha256:f4a28a7562ee1ed7383be0976db4bd46d17012a7cd7a4b606de894875823aeef"],"Ghostly-Android-universal.apk":[184795751,"sha256:de0040027cc9af2460201844e6d541c97fb0a48b722fd404b7d5409f720d55eb"],"Ghostly-Android-x86_64.apk":[71732232,"sha256:a9b362d1622c5a9aac2295b1b4f09bd8788e12618f678f41e12e54d4d3c6c832"],"Ghostly-Android-x86.apk":[72485875,"sha256:3af30c338e2c01d0a54e294bef62e760fb17bf7d08a60e43b77358119fe69b41"],"Ghostly-Android.apk":[68693021,"sha256:8552b88a74b6ed595810461dbe043afd95714f1c58b88ba1d795163464384866"],"ghostly-bin-0.3.75.ebuild":[1235,"sha256:96ed56b8073cc5e4686fb3499d790a6da6dce1974a50cf84e42a5b8769339deb"],"Ghostly-Linux.deb":[142785990,"sha256:739ac32d100845dd1f288c044c862366db47f3400fd10cd706b35546f56bd33c"],"Ghostly-Linux.rpm":[165195385,"sha256:44f1436728ae4d7ed98e3dfa78edd7e59f223f3295e78c9eaff41aa600f2a30e"],"Ghostly-Linux.tar.gz":[165848715,"sha256:d9942a35cd2ccb756cddcf55acb7bcf44ffbc331e4b313b9cddaa651a058fba5"],"Ghostly-macOS-AppleSilicon.dmg":[172978816,"sha256:2e45dcacc4374cc638776fe8c732a2c8a1f33020288ea180b8c6f5c6cba8b6f1"],"Ghostly-macOS-Intel.dmg":[179170011,"sha256:0bfd3834873b0f74aee71ca989daf508af9474f310929076aafef21e1187a4a0"],"Ghostly-Windows-Portable.zip":[159291872,"sha256:219c3e1af352b53d22631390928b6e75ebbbb35b62a536759460766b9498736a"],"Ghostly-Windows.exe":[128026381,"sha256:a12b5ad0b15f12ae11d134961c0cdc9c57d00100088cd8e6590eb3d0bbdc7bf0"],"latest.json":[2604,"sha256:4dbd85fa9a6d40c4ad05a9d67b1718a2c04b994e201d56a6da2af4d72b58dc05"],"PKGBUILD":[1546,"sha256:b0930abc616cd0e9bf88956146b9520de7de8556352e569a31e61ac5d5c071f1"],"SHA256-Android.txt":[457,"sha256:e3884f7fb9d146a237a7d9c2a688a050ceaabc232471698fdca7b2466d58ac44"],"SHA256-Linux.txt":[422,"sha256:484830fd84c8888ed7e81b2174c31b711cbbb6e7f6d2ee8f686629ae89ddccf2"],"SHA256-macOS-AppleSilicon.txt":[97,"sha256:9b6d7b825f6d4473709b50c58bc34e95cc7b21c94d5bfb0301247b88abd5ef64"],"SHA256-macOS-Intel.txt":[90,"sha256:628f2841c9a8d41a0c1cbbe153e5091c32f5961c891c7229449a2d41eaeb9b56"],"SHA256SUMS.txt":[455,"sha256:40d4da9bc39435c584b2cd5470103f80a088cb3830fc1679151c918f4d1e20fd"]}''')
+          assert len(expected)==20
+          assert all(re.fullmatch(r'[A-Za-z0-9._-]{1,90}',k) and type(v[0]) is int and v[0]>0
+                     and re.fullmatch(r'sha256:[a-f0-9]{64}',v[1]) for k,v in expected.items())
+          assert os.environ['GITHUB_REPOSITORY'] == 'Nelxi/ghostly-vpn'
+          assert os.environ['GITHUB_REF'] == f'refs/heads/release-gate/0.3.75-{attempt}'
+          def api(path, body=None, accept_404=False):
+              data=None if body is None else json.dumps(body).encode()
+              u='https://api.github.com/repos/Nelxi/ghostly-vpn'+path
+              req=urllib.request.Request(u,data=data,method='GET' if body is None else 'PATCH',headers={
+                'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],
+                'Accept':'application/vnd.github+json',
+                'Content-Type':'application/json',
+                'X-GitHub-Api-Version':'2022-11-28',
+                'User-Agent':'GhostlyReleaseGate'})
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as f:return json.load(f)
+              except urllib.error.HTTPError as e:
+                  if accept_404 and e.code==404:return None
+                  raise RuntimeError(f'GitHub API status {e.code}') from None
+          def verified(r):
+              assert r['id']==release and r['tag_name']==tag and r['target_commitish']==commit
+              assert not r['prerelease'] and not r['immutable']
+              assert len(r['assets'])==len(expected)
+              assert all(x['state']=='uploaded' for x in r['assets'])
+              assert {x['name']:[x['size'],x['digest']] for x in r['assets']}==expected
+          def tagged():
+              x=api('/git/ref/tags/'+tag,accept_404=True)
+              if x is None:return False
+              assert x['object']['type']=='commit' and x['object']['sha']==commit
+              return True
+          src=api('/commits/'+os.environ['GITHUB_SHA'])
+          assert [x['sha'] for x in src['parents']]==[commit]
+          assert [(x['filename'],x['status']) for x in src['files']]==[(f'.github/workflows/publish-075-{attempt}.yml','added')]
+          path=f'/releases/{release}'
+          original=api(path)
+          verified(original)
+          assert api('/git/ref/heads/candidate/0.3.75')['object']['sha']==commit
+          assert api('/releases/latest')['id']==480492409
+          if mode=='public':
+              assert original['draft'] and not tagged()
+              result=api(path,{'draft':False,'make_latest':'false'})
+              verified(result)
+              assert not result['draft'] and tagged() and api('/releases/latest')['id']==480492409
+          elif mode=='latest':
+              assert not original['draft'] and tagged()
+              result=api(path,{'make_latest':'true'})
+              verified(result)
+              assert not result['draft'] and api('/releases/latest')['id']==release
+          else:
+              raise RuntimeError('invalid promotion mode')
+          print(f'Verified release {release}, {mode}, {len(expected)} assets, source {commit}.')
+          PY
