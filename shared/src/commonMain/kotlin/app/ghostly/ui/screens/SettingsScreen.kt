@@ -440,12 +440,6 @@ private fun MainSettings(controller: GhostlyController, contentPadding: PaddingV
                     tr("Сцена"), tr("Призрак подпевает музыке, которая играет {0}, а интерфейс светится и движется в её ритме и настроении", stage.whereLabel),
                     s.stageMode, Icons.Rounded.MusicNote,
                 ) { v -> set { it.copy(stageMode = v) }; if (v) stage.requestSetup() }
-                if (!controller.platform.isDesktop) {
-                    Text(
-                        tr("С доступом к уведомлениям Ghostly видит текущий трек. Если текста песни нет в кэше, Ghostly отправляет название и исполнителя на lrclib.net, чтобы найти текст."),
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                }
                 val need by stage.setupNeeded.collectAsState()
                 if (s.stageMode && need != null) {
                     SettingRow(tr("Дать доступ для сцены"), need, Icons.Rounded.MusicNote, onClick = { stage.requestSetup() }) { Chevron() }

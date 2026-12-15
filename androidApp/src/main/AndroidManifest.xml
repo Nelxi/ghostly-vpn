@@ -71,16 +71,6 @@
             android:theme="@style/Theme.Ghostly"
             tools:ignore="DiscouragedApi,LockedOrientationActivity" />
 
-        <!-- Stage: lets Ghostly see which track plays in other apps (media sessions); notifications aren't read. -->
-        <service
-            android:name=".stage.GhostlyMediaListener"
-            android:exported="false"
-            android:label="Ghostly — сцена"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
         <service
             android:name=".service.GhostlyVpnService"
             android:exported="false"
