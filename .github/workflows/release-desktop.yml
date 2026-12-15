@@ -15,7 +15,22 @@ permissions:
   contents: write
 
 jobs:
+  check-assets:
+    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "release" ] && gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name] | contains(["Ghostly-macOS-AppleSilicon.dmg", "Ghostly-macOS-Intel.dmg", "Ghostly-Linux.deb", "Ghostly-Linux.rpm", "Ghostly-Linux.tar.gz", "PKGBUILD"])' | grep -qx true; then
+            echo 'complete=true' >> "$GITHUB_OUTPUT"
+          fi
   package:
+    needs: check-assets
+    if: needs.check-assets.outputs.complete != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -83,4 +98,4 @@ jobs:
           cat SHA256-*.txt
 
       - name: Attach to the release
-        run: gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY"
