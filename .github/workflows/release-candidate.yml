@@ -21,14 +21,22 @@ jobs:
       # The maintainer signs these APKs locally; the private release key stays off CI.
       - name: Build APKs
         run: ./gradlew :androidApp:assembleRelease --console=plain
+      - name: Check APK permissions
+        run: |
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          for apk in androidApp/build/outputs/apk/release/*.apk; do
+            manifest=$("$AAPT" dump xmltree "$apk" AndroidManifest.xml)
+            if echo "$manifest" | grep -Eq 'BIND_NOTIFICATION_LISTENER_SERVICE|NotificationListenerService|BIND_ACCESSIBILITY_SERVICE|android.permission.(READ_SMS|RECEIVE_SMS)'; then
+              echo "Unexpected sensitive access in $apk"
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ghostly-android-release-candidate
           compression-level: 0
           path: |
-            androidApp/build/outputs/apk/release/*arm64*.apk
-            androidApp/build/outputs/apk/release/*armeabi*.apk
-            androidApp/build/outputs/apk/release/*universal*.apk
+            androidApp/build/outputs/apk/release/*.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
