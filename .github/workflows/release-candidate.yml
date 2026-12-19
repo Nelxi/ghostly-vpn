@@ -16,6 +16,8 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
+      - name: Adaptive subscription regression tests
+        run: python -m unittest discover -s tools/adaptive_routes -p "test_*.py"
       - name: Shared tests
         run: ./gradlew :shared:jvmTest --console=plain
       # The maintainer signs these APKs locally; the private release key stays off CI.

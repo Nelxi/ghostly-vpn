@@ -29,6 +29,7 @@ private fun JsonObject.catchesTcp(): Boolean =
 private val checks = setOf(
     "http://cp.cloudflare.com/generate_204", "https://cp.cloudflare.com/generate_204",
     "https://www.gstatic.com/generate_204", "https://connectivitycheck.gstatic.com/generate_204",
+    "https://ghostlyvpn.com/route-check/v1",
 )
 private val duration = Regex("""([0-9]{1,4})(ms|s)""")
 private val interval = Regex("""[1-9][0-9]{0,3}[smh]""")
@@ -105,7 +106,8 @@ internal fun autoPreview(base: JsonObject, protocols: Set<String>, probe: String
         val fallback = group["fallbackTag"].text() ?: return null
         val outbound = all[fallback] ?: return null
         outbounds += fallback
-        if (outbound["protocol"].text() in protocols) break
+        // A terminal block is a fail-closed manual country, never a direct-network fallback.
+        if (outbound["protocol"].text() in protocols || outbound["protocol"].text() == "blackhole") break
         if (outbound["protocol"].text() != "loopback") return null
         inbound = (outbound["settings"] as? JsonObject)?.get("inboundTag").text() ?: return null
         next = rules.takeWhile { it !== main }.firstOrNull { inbound in it["inboundTag"].strings().orEmpty() }

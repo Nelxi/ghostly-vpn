@@ -122,7 +122,8 @@ data class ServerSection(val flag: String, val lte: Boolean)
 
 fun Server.section(): ServerSection? = countryFlag()?.let { ServerSection(it, isWhitelist) }
 
-fun Server.countryFlag(): String? = FLAG_ANYWHERE.find(name)?.value
+fun Server.countryFlag(): String? =
+    if ("🤝" in name) FLAG_ANYWHERE.findAll(name).lastOrNull()?.value else FLAG_ANYWHERE.find(name)?.value
 
 private val SEARCH_SPACE = Regex("\\s+")
 

@@ -36,6 +36,17 @@ class AutoPreviewTest {
     private fun server(json: String) = SubscriptionParser.parse(json, emptyMap(), "test").servers.single()
 
     @Test
+    fun ownedProbeAndTerminalBlockCanMeasureAManualGroupWithoutDirectFallback() {
+        val manual = fixture.replace("http://cp.cloudflare.com/generate_204", "https://ghostlyvpn.com/route-check/v1")
+            .replace("\"protocol\":\"loopback\"", "\"protocol\":\"blackhole\"")
+        val preview = assertNotNull(XrayConfigBuilder.buildAutoPreview(server(manual)))
+        assertEquals(listOf("main-a", "loop"), preview.config.getValue("outbounds").jsonArray.map {
+            it.jsonObject.getValue("tag").jsonPrimitive.content
+        })
+        assertNull(XrayConfigBuilder.buildAutoPreview(server(manual.replace("\"protocol\":\"blackhole\"", "\"protocol\":\"freedom\""))))
+    }
+
+    @Test
     fun isolatedPreviewUsesRealBalancerAndLoopbackInsteadOfFirstServerOrHint() {
         val auto = server(fixture)
         assertTrue(auto.isAuto)

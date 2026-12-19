@@ -14,6 +14,15 @@ class ServerListOrderTest {
     private fun server(id: Int, name: String, lte: Boolean = false, auto: Boolean = false) =
         Server(id.toString(), name, if (auto) "balancer" else "vless", pool = if (lte) POOL_WL else null)
 
+    @Test fun relayedRowsGroupByExitAndKeepDirectFinlandAdjacent() {
+        val list = listOf(server(0, "Auto", auto = true), server(1, "🇷🇺 🤝 🇫🇮", auto = true),
+            server(2, "🇫🇮", auto = true), server(3, "🇷🇺 🤝 🇵🇱 1", auto = true),
+            server(4, "🇷🇺 🤝 🇵🇱 2", auto = true), server(5, "🇷🇺 🤝 🇩🇪", auto = true),
+            server(6, "🇷🇺 🤝 🇳🇱", auto = true))
+        assertEquals(list.map { it.id }, list.countryBlocks(true).flatMap { it.servers }.map { it.id })
+        assertEquals(listOf("🇫🇮", "🇵🇱", "🇩🇪", "🇳🇱"), list.countryBlocks(true).mapNotNull { it.section?.flag })
+    }
+
     @Test fun flagsUseFirstAppearanceNotAlphabetAndNoFlagHasNoHeader() {
         val servers = listOf(
             server(0, "🇵🇱 first", true), server(1, "unflagged", true), server(2, "🇫🇮"),
