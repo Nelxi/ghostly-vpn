@@ -1,5 +1,5 @@
 import copy,json,unittest
-from ghostlink_adaptive_routes import build,RouteError
+from ghostlink_adaptive_routes import build,build_individual,RouteError
 
 def fixture():
     nodes={n:{'direct_address':'203.0.113.'+str(i+10),'direct_hysteria_port':24443,'failure_domain':'exit-'+n}
@@ -29,6 +29,15 @@ def fixture():
     return [auto,*profiles,extra],topology
 
 class Routes(unittest.TestCase):
+    def test_only_global_auto_is_balanced_manual_text_and_endpoint_remain(self):
+        p,t=fixture();p[1]['meta']['sourceTag']='vision-fi'
+        result=build_individual(p,t)
+        self.assertTrue(result[0]['routing']['balancers'])
+        self.assertTrue(all(not row.get('routing',{}).get('balancers') for row in result[1:]))
+        self.assertEqual(result[1]['remarks'],'🇷🇺 🤝 fi tcp')
+        self.assertEqual(result[1]['outbounds'],p[1]['outbounds'])
+        direct=next(row for row in result if row.get('meta',{}).get('routeMode')=='direct')
+        self.assertEqual(direct['outbounds'][0]['settings']['vnext'][0]['address'],t['nodes']['fi']['direct_address'])
     def test_exact_rows_and_unmodified_input(self):
         p,t=fixture();snapshot=copy.deepcopy(p);a=build(p,t)
         self.assertEqual(p,snapshot);self.assertEqual([x['remarks'] for x in a[:7]],['Auto','relay-fi','direct-fi','relay-pl','relay-pl2','relay-de','relay-nl'])

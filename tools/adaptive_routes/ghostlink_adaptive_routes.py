@@ -198,3 +198,33 @@ def build(profiles, topology):
     auto.pop("observatory", None)
     auto["meta"] = dict(auto.get("meta", {}), routeAuto=True, routeVersion=1)
     return [auto, *rows, *extras]
+
+
+def build_individual(profiles, topology):
+    """Keep every manual server a single proxy; only the global Auto balances paths."""
+    grouped = build(profiles, topology)
+    regular = [p for p in profiles if p.get("meta", {}).get("pool") == "reg"
+               and p.get("meta", {}).get("routeNode") in topology["nodes"]]
+    manual = []
+    for row in topology["rows"]:
+        sources = [p for p in regular if p["meta"]["routeNode"] == row["node"]]
+        if row["mode"] == "direct":
+            sources = [p for p in sources if p["meta"]["sourceTag"].startswith("vision-")]
+            _require(len(sources) == 1, "Direct FI requires exactly one admitted Vision profile")
+        for source in sources:
+            p = copy.deepcopy(source)
+            if row["mode"] == "direct":
+                original = _proxy(p)
+                direct = _address(original, topology["nodes"][row["node"]]["direct_address"],
+                                  topology["nodes"][row["node"]].get("direct_port", 443))
+                p["outbounds"] = [direct if o.get("tag") == "proxy" else o for o in p["outbounds"]]
+                label = row["label"] + " Финляндия напрямую"
+            else:
+                label = "🇷🇺 🤝 " + p.get("remarks", "")
+            p["remarks"] = label
+            p["meta"] = dict(p.get("meta", {}), serverDescription=label, routeMode=row["mode"],
+                             routeRow=row["id"] + ":" + p["meta"]["sourceTag"])
+            _require(not p.get("routing", {}).get("balancers"), "Manual profiles must remain individual")
+            manual.append(p)
+    extras = [p for p in profiles if not p.get("meta", {}).get("routeAuto") and p not in regular]
+    return [grouped[0], *manual, *copy.deepcopy(extras)]

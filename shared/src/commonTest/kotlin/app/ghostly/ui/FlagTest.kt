@@ -4,6 +4,9 @@ import app.ghostly.ui.components.flagCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 class FlagTest {
     @Test
@@ -21,6 +24,17 @@ class FlagTest {
 
 class ServerTitleTest {
     private fun titled(name: String) = app.ghostly.core.model.Server(id = "s", name = name, protocol = "vless").title()
+
+    @Test
+    fun managedRouteUsesExitFlagInProxyPickerAndRetainsItsText() {
+        val server = app.ghostly.core.model.Server(id = "s", name = "🇷🇺 🤝 🇫🇮 ⚡ Vision", protocol = "vless",
+            config = buildJsonObject { putJsonObject("meta") { put("routeMode", "moscow") } })
+        assertEquals("🇫🇮", server.countryFlag())
+        assertEquals("🇫🇮", server.title().flag)
+        assertEquals("🇷🇺 🤝 ⚡ Vision", server.title().title)
+        assertEquals("🇫🇮", server.copy(config = null).countryFlag())
+        assertEquals("🇫🇮", server.copy(config = null).title().flag)
+    }
 
     @Test
     fun iconTakesFirstFlagAnywhere() {
