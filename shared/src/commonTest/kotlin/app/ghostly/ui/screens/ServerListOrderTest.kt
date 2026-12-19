@@ -9,6 +9,9 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 class ServerListOrderTest {
     private fun server(id: Int, name: String, lte: Boolean = false, auto: Boolean = false) =
@@ -18,9 +21,15 @@ class ServerListOrderTest {
         val list = listOf(server(0, "Auto", auto = true), server(1, "🇷🇺 🤝 🇫🇮", auto = true),
             server(2, "🇫🇮", auto = true), server(3, "🇷🇺 🤝 🇵🇱 1", auto = true),
             server(4, "🇷🇺 🤝 🇵🇱 2", auto = true), server(5, "🇷🇺 🤝 🇩🇪", auto = true),
-            server(6, "🇷🇺 🤝 🇳🇱", auto = true))
+            server(6, "🇷🇺 🤝 🇳🇱", auto = true)).map { s ->
+                if (s.id == "0") s else s.copy(config = buildJsonObject {
+                    putJsonObject("meta") { put("routeRow", s.id); put("routeMode", if (s.id == "2") "direct" else "moscow") }
+                })
+            }
         assertEquals(list.map { it.id }, list.countryBlocks(true).flatMap { it.servers }.map { it.id })
         assertEquals(listOf("🇫🇮", "🇵🇱", "🇩🇪", "🇳🇱"), list.countryBlocks(true).mapNotNull { it.section?.flag })
+        val pings = list.associate { it.id to Ping(100 - it.id.toLong(), 1) }
+        assertEquals(listOf("0", "6", "5", "4", "3", "2", "1"), list.orderedByPing(pings).map { it.id })
     }
 
     @Test fun flagsUseFirstAppearanceNotAlphabetAndNoFlagHasNoHeader() {

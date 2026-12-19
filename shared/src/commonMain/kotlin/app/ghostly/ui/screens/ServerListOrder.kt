@@ -4,6 +4,9 @@ import app.ghostly.core.model.Ping
 import app.ghostly.core.model.Server
 import app.ghostly.ui.ServerSection
 import app.ghostly.ui.countryFlag
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 // Stable sorts: equal names or equal delays keep the provider's order. Compute each key only once.
 internal fun List<Server>.orderedByName(): List<Server> =
@@ -11,8 +14,11 @@ internal fun List<Server>.orderedByName(): List<Server> =
 
 internal fun List<Server>.orderedByPing(pings: Map<String, Ping>): List<Server> =
     map { it to (pings[it.id]?.takeIf(Ping::ok)?.ms ?: Long.MAX_VALUE) }
-        .sortedWith(compareBy({ !it.first.isAuto }, { it.second }))
+        .sortedWith(compareBy({ !it.first.topLevelAuto() }, { it.second }))
         .map { it.first }
+
+private fun Server.topLevelAuto(): Boolean = isAuto &&
+    (((config?.get("meta") as? JsonObject)?.get("routeRow") as? JsonPrimitive)?.contentOrNull).isNullOrBlank()
 
 internal class ServerBlock(val section: ServerSection?, val servers: List<Server>)
 

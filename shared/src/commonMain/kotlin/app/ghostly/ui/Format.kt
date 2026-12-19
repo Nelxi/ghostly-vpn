@@ -3,6 +3,9 @@ package app.ghostly.ui
 import app.ghostly.core.model.Server
 import kotlin.math.roundToLong
 import app.ghostly.i18n.tr
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 object Format {
 
@@ -106,7 +109,7 @@ data class ServerTitle(val flag: String?, val title: String, val subtitle: Strin
 fun Server.title(): ServerTitle {
     var n = name.trim()
     // The row's icon is the FIRST flag anywhere in the name (like Happ): "Автовыбор 🇪🇺 🤝🇷🇺" → EU.
-    val flag = countryFlag()
+    val flag = FLAG_ANYWHERE.find(n)?.value
     if (flag != null) n = n.replaceFirst(flag, " ").replace(Regex("\\s+"), " ").trim()
     // Names come from the subscription in Russian; each part is translated if the dictionary knows it.
     val parts = n.split(" · ", " | ", " - ").map { it.trim() }.filter { it.isNotEmpty() }.map { tr(it) }
@@ -123,7 +126,8 @@ data class ServerSection(val flag: String, val lte: Boolean)
 fun Server.section(): ServerSection? = countryFlag()?.let { ServerSection(it, isWhitelist) }
 
 fun Server.countryFlag(): String? =
-    if ("🤝" in name) FLAG_ANYWHERE.findAll(name).lastOrNull()?.value else FLAG_ANYWHERE.find(name)?.value
+    if (((config?.get("meta") as? JsonObject)?.get("routeMode") as? JsonPrimitive)?.contentOrNull == "moscow")
+        FLAG_ANYWHERE.findAll(name).lastOrNull()?.value else FLAG_ANYWHERE.find(name)?.value
 
 private val SEARCH_SPACE = Regex("\\s+")
 
