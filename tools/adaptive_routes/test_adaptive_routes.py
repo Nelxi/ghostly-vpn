@@ -1,8 +1,14 @@
 import copy,json,unittest
-from ghostlink_adaptive_routes import build,build_individual,RouteError
+from urllib.parse import parse_qs, unquote, urlsplit
+from ghostlink_adaptive_routes import (build, build_individual, direct_profiles, direct_uri,
+                                       direct_mihomo, rewrite_plain, RouteError)
+
+FI = '\U0001f1eb\U0001f1ee'
+RU = '\U0001f1f7\U0001f1fa'
+HANDSHAKE = '\U0001f91d'
 
 def fixture():
-    nodes={n:{'direct_address':'203.0.113.'+str(i+10),'direct_hysteria_port':24443,'failure_domain':'exit-'+n}
+    nodes={n:{'direct_address':'203.0.113.'+str(i+10),'direct_port':8443,'direct_hysteria_port':24443,'failure_domain':'exit-'+n}
            for i,n in enumerate(['fi','pl','pl2','de','nl'])}
     rows=[{'id':n,'node':n,'mode':'moscow','label':'relay-'+n} for n in nodes]
     rows.insert(1,{'id':'fi-direct','node':'fi','mode':'direct','label':'direct-fi'})
@@ -13,8 +19,13 @@ def fixture():
     for node in nodes:
         for transport in ['tcp','xhttp']:
             ob={'tag':'proxy','protocol':'vless','settings':{'vnext':[{'address':'192.0.2.1','port':443,'users':[{'id':'test-credential','encryption':'none'}]}]},
-                'streamSettings':{'network':transport,'security':'reality','realitySettings':{'serverName':node+'.invalid','publicKey':'fixture'}}}
-            profiles.append({'remarks':node+' '+transport,'meta':{'routeNode':node,'sourceTag':transport+'-'+node,'pool':'reg'},
+                'streamSettings':{'network':transport,'security':'reality','realitySettings':{'serverName':node+'.invalid','publicKey':'fixture','fingerprint':'chrome','shortId':'abcd'}}}
+            if transport == 'tcp':
+                ob['settings']['vnext'][0]['users'][0]['flow'] = 'xtls-rprx-vision'
+            elif transport == 'xhttp':
+                ob['streamSettings']['xhttpSettings'] = {'path':'/fi path','host':'fi-cdn.invalid','mode':'stream-one','extra':{'noGRPCHeader':True}}
+            source = {'tcp':'vision','xhttp':'xh'}[transport] + '-' + node
+            profiles.append({'remarks':node+' '+transport,'meta':{'routeNode':node,'sourceTag':source,'pool':'reg'},
                 'outbounds':[ob,{'tag':'direct','protocol':'freedom'},{'tag':'block','protocol':'blackhole'}],
                 'routing':{'rules':[{'ip':['geoip:private'],'outboundTag':'direct'},{'network':'tcp,udp','outboundTag':'proxy'}]},
                 'dns':{'queryStrategy':'UseIPv4'},'policy':{'levels':{'0':{'handshake':4}}}})
@@ -30,11 +41,11 @@ def fixture():
 
 class Routes(unittest.TestCase):
     def test_only_global_auto_is_balanced_manual_text_and_endpoint_remain(self):
-        p,t=fixture();p[1]['meta']['sourceTag']='vision-fi'
+        p,t=fixture()
         result=build_individual(p,t)
         self.assertTrue(result[0]['routing']['balancers'])
         self.assertTrue(all(not row.get('routing',{}).get('balancers') for row in result[1:]))
-        self.assertEqual(result[1]['remarks'],'🇷🇺 🤝 fi tcp')
+        self.assertEqual(result[1]['remarks'],f'{RU} {HANDSHAKE} fi tcp')
         self.assertEqual(result[1]['outbounds'],p[1]['outbounds'])
         direct=next(row for row in result if row.get('meta',{}).get('routeMode')=='direct')
         self.assertEqual(direct['outbounds'][0]['settings']['vnext'][0]['address'],t['nodes']['fi']['direct_address'])
@@ -79,5 +90,118 @@ class Routes(unittest.TestCase):
     def test_prefixes_do_not_match_other_routes(self):
         p,t=fixture();tags=[o['tag'] for o in build(p,t)[0]['outbounds'] if o['tag'].startswith('route-') and o['tag'].endswith('~')]
         self.assertTrue(all(not b.startswith(a) for a in tags for b in tags if a!=b))
+
+
+def four_transport_fixture():
+    p, t = fixture()
+    grpc = copy.deepcopy(p[1])
+    grpc['meta']['sourceTag'] = 'fi-0'
+    st = grpc['outbounds'][0]['streamSettings']
+    st.update(network='grpc', grpcSettings={'serviceName':'fi/grpc','authority':'grpc.invalid','multiMode':True})
+    grpc['outbounds'][0]['settings']['vnext'][0]['users'][0].pop('flow')
+    hy2 = copy.deepcopy(p[1])
+    hy2['meta']['sourceTag'] = 'hy2-0'
+    hy2['outbounds'][0] = {
+        'tag':'proxy','protocol':'hysteria','settings':{'address':'192.0.2.1','port':14443},
+        'streamSettings':{'network':'hysteria','security':'tls',
+                          'tlsSettings':{'serverName':'hy2.invalid','alpn':['h3'],'pinnedPeerCertSha256':['aa'*32]},
+                          'hysteriaSettings':{'auth':'synthetic @+/ auth'},
+                          'finalmask':{'udp':[{'type':'salamander','settings':{'password':'synthetic @obfs'}}]}}}
+    return [*p[:-1], grpc, hy2, p[-1]], t
+
+
+class DirectFormatTests(unittest.TestCase):
+    def test_exact_verified_native_manual_and_auto(self):
+        p,t=four_transport_fixture()
+        snapshot=copy.deepcopy(p)
+        built=build_individual(p,t)
+        self.assertEqual(p,snapshot)
+        self.assertEqual(sum(bool(x['meta'].get('routeAuto')) for x in built),1)
+        manual=[x for x in built if x['meta'].get('routeMode') == 'direct']
+        self.assertEqual([x['remarks'] for x in manual], [f'{FI} {x}' for x in ('Vision','XHTTP','Hysteria2','gRPC')])
+        self.assertEqual(len([o for o in built[0]['outbounds'] if o['tag'].startswith('route-fi-direct-')]),4)
+        for x in manual:
+            self.assertEqual(x['remarks'], x['meta']['serverDescription'])
+            self.assertFalse(x['routing'].get('balancers'))
+            self.assertEqual(len([o for o in x['outbounds'] if o['tag']=='proxy']),1)
+            source=next(y for y in p if y['meta'].get('sourceTag')==x['meta']['sourceTag'])
+            expected=copy.deepcopy(source['outbounds'])
+            outbound=expected[0]
+            is_hy2=outbound['protocol']=='hysteria'
+            endpoint=outbound['settings'] if is_hy2 else outbound['settings']['vnext'][0]
+            endpoint.update(address=t['nodes']['fi']['direct_address'],port=24443 if is_hy2 else 8443)
+            self.assertEqual(x['outbounds'],expected)
+
+    def test_helper_uri_and_mihomo_all_transports(self):
+        p,t=four_transport_fixture()
+        exports={}
+        for _, name, out in direct_profiles(p,t):
+            uri=urlsplit(direct_uri(name,out))
+            query=parse_qs(uri.query,keep_blank_values=True)
+            clash=direct_mihomo(name,out)
+            self.assertEqual(unquote(uri.fragment),name)
+            self.assertEqual(clash['name'],name)
+            self.assertEqual(uri.hostname,t['nodes']['fi']['direct_address'])
+            self.assertEqual(clash['server'],uri.hostname)
+            self.assertEqual(clash['port'],uri.port)
+            self.assertFalse(clash['skip-cert-verify'])
+            exports[name.split(' ',1)[1]]=(uri,query,clash)
+        self.assertEqual(set(exports),{'Vision','XHTTP','gRPC','Hysteria2'})
+        uri,q,c=exports['Vision']
+        self.assertEqual((uri.scheme,uri.port,q['flow'],c['flow']),('vless',8443,['xtls-rprx-vision'],'xtls-rprx-vision'))
+        self.assertEqual(c['reality-opts']['short-id'],'abcd')
+        _,q,c=exports['XHTTP']
+        self.assertEqual((q['path'],c['xhttp-opts']['path']),(['/fi path'],'/fi path'))
+        self.assertEqual(json.loads(q['extra'][0]),{'noGRPCHeader':True})
+        _,q,c=exports['gRPC']
+        self.assertEqual((q['serviceName'], q['authority'], q['mode'], c['grpc-opts']['grpc-service-name']),
+                         (['fi/grpc'],['grpc.invalid'],['multi'],'fi/grpc'))
+        uri,q,c=exports['Hysteria2']
+        self.assertEqual((uri.scheme,uri.port,unquote(uri.username),c['password']),('hysteria2',24443,'synthetic @+/ auth','synthetic @+/ auth'))
+        self.assertEqual((q['insecure'],q['pinSHA256'],c['fingerprint']),(['0'],['aa'*32],'aa'*32))
+        self.assertEqual((q['obfs-password'],c['obfs-password']),(['synthetic @obfs'],'synthetic @obfs'))
+
+    def test_no_direct_from_missing_wrong_or_alias_credentials(self):
+        p,t=four_transport_fixture()
+        p[2]['outbounds'][0]['streamSettings']['security']='tls'
+        p[-3]['outbounds'][0]['streamSettings']['network']='tcp'
+        t['nodes']['fi'].pop('direct_hysteria_port')
+        alias=copy.deepcopy(p[1]);alias['meta']['sourceTag']='torrent-fi'
+        p.insert(2,alias)
+        self.assertEqual([name for _,name,_ in direct_profiles(p,t)],[f'{FI} Vision'])
+        built=build_individual(p,t)
+        self.assertEqual([x['remarks'] for x in built if x['meta'].get('routeMode')=='direct'],[f'{FI} Vision'])
+        self.assertEqual(len([o for o in built[0]['outbounds'] if o['tag'].startswith('route-fi-direct-')]),1)
+
+
+    def test_native_decoration_cleanup_does_not_remove_existing_flags_or_words(self):
+        p,t=four_transport_fixture()
+        p[1]['remarks']=f'{RU} {HANDSHAKE} {FI} ⚡️ Vision - regular'
+        p[-1]['remarks']=f'{chr(0x1f6e1)}{chr(0xfe0f)} {FI} LTE - reserve'
+        p[-1]['meta']['serverDescription']=p[-1]['remarks']
+        result=build_individual(p,t)
+        self.assertEqual(result[1]['remarks'],f'{RU} {HANDSHAKE} {FI} Vision - regular')
+        self.assertEqual(result[1]['remarks'],result[1]['meta']['serverDescription'])
+        self.assertEqual(result[1]['outbounds'],p[1]['outbounds'])
+        self.assertEqual(result[-1]['remarks'],f'{FI} LTE - reserve')
+        self.assertEqual(result[-1]['remarks'],result[-1]['meta']['serverDescription'])
+
+    def test_direct_candidates_require_a_direct_row_and_source_must_be_unique(self):
+        p,t=four_transport_fixture()
+        self.assertEqual(direct_profiles(p,{**t,'rows':[r for r in t['rows'] if r['mode']!='direct']}),[])
+        with self.assertRaises(RouteError):
+            direct_profiles([*p,copy.deepcopy(p[1])],t)
+
+    def test_rewrite_existing_plain_fragment_does_not_change_connection(self):
+        p,t=four_transport_fixture()
+        endpoint='vless://synthetic@192.0.2.1:443?security=reality&type=xhttp&path=%2Fa'
+        old=f'{endpoint}#%E2%9A%A1%EF%B8%8F%20%F0%9F%87%AB%F0%9F%87%AE%20XHTTP'
+        result=rewrite_plain('#profile-title: synthetic\n'+old,direct_profiles(p,t),t)
+        header,*added,existing=result.splitlines()
+        self.assertEqual(header,'#profile-title: synthetic')
+        self.assertEqual(existing.split('#')[0],endpoint)
+        self.assertEqual(unquote(urlsplit(existing).fragment),f'{RU} {HANDSHAKE} {FI} XHTTP')
+        self.assertEqual([unquote(urlsplit(line).fragment) for line in added],
+                         [f'{FI} {x}' for x in ('Vision','XHTTP','Hysteria2','gRPC')])
 
 if __name__=='__main__':unittest.main()
