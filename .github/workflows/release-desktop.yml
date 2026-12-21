@@ -98,4 +98,13 @@ jobs:
           cat SHA256-*.txt
 
       - name: Attach to the release
+        id: attach
         run: gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY"
+
+      - name: Retain verified packages if release attachment fails
+        if: failure() && steps.attach.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-desktop-${{ matrix.suffix }}
+          compression-level: 0
+          path: out/*

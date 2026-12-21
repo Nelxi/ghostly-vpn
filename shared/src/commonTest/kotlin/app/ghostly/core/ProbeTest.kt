@@ -29,8 +29,10 @@ class ProbeTest {
                 done("retry", -1)
                 done("missing", Probe.UNAVAILABLE)
                 done("dead", -1)
-            } else {
+            } else if (url == Probe.FALLBACK_URL) {
                 done("retry", 36)
+                done("dead", -1)
+            } else {
                 done("dead", -1)
             }
         }) { id, ms -> results += id to ms }
@@ -38,6 +40,7 @@ class ProbeTest {
         assertEquals(listOf(
             Probe.DEFAULT_URL to listOf("good", "retry", "missing", "dead"),
             Probe.FALLBACK_URL to listOf("retry", "dead"),
+            Probe.OWNED_URL to listOf("dead"),
         ), calls)
         assertEquals(listOf("good" to 28L, "retry" to 36L, "missing" to null, "dead" to -1L), results)
     }
@@ -49,5 +52,16 @@ class ProbeTest {
         assertEquals(-1L, Probe.measure(custom) { calls += it; -1 })
         assertEquals(null, Probe.measure(Probe.DEFAULT_URL) { calls += it; null })
         assertEquals(listOf(custom, Probe.DEFAULT_URL), calls)
+    }
+
+    @Test
+    fun selectingCloudflareStillRetriesIndependentTargets() = runTest {
+        val calls = mutableListOf<String>()
+        val result = Probe.measure(Probe.FALLBACK_URL) {
+            calls += it
+            if (it == Probe.OWNED_URL) 44L else -1L
+        }
+        assertEquals(44L, result)
+        assertEquals(listOf(Probe.FALLBACK_URL, Probe.DEFAULT_URL, Probe.OWNED_URL), calls)
     }
 }

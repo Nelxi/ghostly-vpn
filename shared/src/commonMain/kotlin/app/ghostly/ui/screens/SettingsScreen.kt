@@ -975,7 +975,7 @@ private fun AdvancedPage(controller: GhostlyController, contentPadding: PaddingV
         Group {
             ToggleRow(
                 tr("Проверять недоступные серверы"),
-                tr("Если сервер не пингуется, Ghostly стучится к нему напрямую и пишет причину: блок IP, обрыв TLS (DPI) или заморозка ТСПУ после ~16 КБ"),
+                tr("После неудачного пинга дополнительно проверяет TCP, TLS и передачу данных до сервера"),
                 s.blockCheck, Icons.Rounded.Shield,
             ) { v -> set { it.copy(blockCheck = v) } }
             ToggleRow(

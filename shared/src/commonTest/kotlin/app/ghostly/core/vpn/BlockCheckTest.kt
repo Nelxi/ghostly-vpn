@@ -40,4 +40,14 @@ class BlockCheckTest {
         assertEquals(443, target?.port)
         assertEquals("example.com", target?.sni)
     }
+
+    @Test
+    fun realityDoesNotProbeTheUnauthenticatedCamouflageTls() {
+        val server = Server(id = "reality", name = "Vision", protocol = "vless", transport = "tcp",
+            security = "reality", host = "192.0.2.12", port = 443)
+        val target = BlockCheck.target(server)
+        assertEquals("192.0.2.12", target?.host)
+        assertEquals(443, target?.port)
+        assertNull(target?.sni)
+    }
 }

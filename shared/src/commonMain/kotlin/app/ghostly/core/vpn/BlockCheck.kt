@@ -8,20 +8,21 @@ import kotlinx.serialization.json.JsonPrimitive
 import app.ghostly.i18n.tr
 
 /**
- * Why a server that fails the ping doesn't answer, found by a direct connection (outside the tunnel):
- * RKN's TSPU either drops the IP, kills the TLS handshake by SNI, or lets the connection start and
- * freezes it after the first ~16 KB (the "16 KB block" of foreign hosting).
+ * Observations from an independent direct check after a failed proxy probe.
+ * These results identify a failed stage, not its cause or the party responsible.
  */
 @Serializable
 enum class BlockVerdict(private val shortRu: String, private val titleRu: String) {
-    /** The server itself answers directly — the problem is in the proxy, not a block. */
-    REACHABLE("нет", "Сервер доступен напрямую — не отвечает сам прокси"),
-    /** No TCP to host:port while the internet works. */
-    IP_BLOCKED("IP блок", "IP сервера недоступен — похоже на блокировку РКН"),
+    /** A direct check answered; this is not a successful authenticated proxy probe. */
+    REACHABLE("нет", "Сервер отвечает на прямую проверку — пинг через прокси не прошёл"),
+    /** No TCP to host:port while another internet endpoint answers. */
+    IP_BLOCKED("TCP", "Не удалось установить TCP-соединение с сервером"),
     /** TCP opens, the TLS handshake is reset or never finishes. */
-    TLS_BLOCKED("DPI", "Соединение рвётся на TLS — ТСПУ режет по SNI"),
-    /** Data flows, then freezes after ~16 KB. */
-    TSPU_16KB("16 КБ", "Трафик замирает после ~16 КБ — блок ТСПУ по объёму"),
+    TLS_BLOCKED("TLS", "Не удалось завершить проверочное TLS-соединение"),
+    /** TLS completed, but the independent HTTP check did not finish. */
+    HTTP_FAILED("HTTP", "TLS установлен, но проверочный HTTP-запрос не завершён"),
+    /** An independent response stopped after a limited amount of data. */
+    TSPU_16KB("Обрыв", "Передача проверочного ответа оборвалась после начала загрузки"),
     /** No internet at all: nothing to say about the server. */
     OFFLINE("нет", "Нет интернета");
 
@@ -49,6 +50,11 @@ object BlockCheck {
             ?.mapNotNull { it as? JsonObject }
             ?.firstOrNull { (it["tag"] as? JsonPrimitive)?.content == "proxy" }
         val stream = outbound?.get("streamSettings") as? JsonObject
+        // An unauthenticated TLS request to REALITY tests its camouflage destination,
+        // not the authenticated proxy. Its failure cannot diagnose the proxy's TLS.
+        if (server.security == "reality" || (stream?.get("security") as? JsonPrimitive)?.content == "reality") {
+            return BlockTarget(host, server.port, null)
+        }
         val sni = listOf("realitySettings", "tlsSettings").firstNotNullOfOrNull { key ->
             ((stream?.get(key) as? JsonObject)?.get("serverName") as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
         } ?: listOf("servername", "sni").firstNotNullOfOrNull { key ->
