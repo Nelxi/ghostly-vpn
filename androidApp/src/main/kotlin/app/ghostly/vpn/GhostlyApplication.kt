@@ -7,7 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
@@ -400,96 +399,31 @@ class AndroidPlatform(private val context: Context) : PlatformInfo {
         else -> "Ghostly-Android-universal.apk"
     }
 
-    override suspend fun downloadVerified(urls: List<String>, sha256: String, size: Long, onProgress: (Float) -> Unit): String {
-        val tunnelPort = when {
-            AndroidVpn.state.value is app.ghostly.core.vpn.VpnState.Connected -> AndroidVpn.appPort
-            app.ghostly.vpn.service.AndroidMihomo.state.value is app.ghostly.core.vpn.VpnState.Connected ->
-                app.ghostly.vpn.service.AndroidMihomo.appPort
-            else -> null
-        }
-        check(urls.isNotEmpty() && urls.all { it.startsWith("https://") })
-        val target = updateTarget(sha256, size)
-        return app.ghostly.core.update.downloadVerifiedTo(
-            target, urls, sha256, size, onProgress, socksPort = tunnelPort,
-        ).also {
-            check(target.length() == size) { tr("Не удалось скачать обновление") }
-        }
-    }
+    override val updateInBrowser: Boolean = true
+
+    override fun canAutoDownloadUpdate(): Boolean = false
+    override fun canAutoInstall(): Boolean = false
 
     override fun clearDownloadedUpdate() {
+        // Discard cached installers left by older versions.
         java.io.File(context.cacheDir, "updates").deleteRecursively()
     }
 
-    /** The main screen is shown right now (set by MainActivity). */
+    /** MainActivity visibility; also used by network policy. */
     @Volatile
     var onScreen = false
 
     @Volatile
     var updateResumed = false
 
-    override fun canAutoDownloadUpdate(): Boolean =
-        updateAsset != null && onScreen && context.packageManager.canRequestPackageInstalls()
-
-    override fun canAutoInstall(): Boolean = false
-
-    // A later release must never replace bytes behind an already granted content URI.
-    private fun updateTarget(digest: String, size: Long): java.io.File {
-        val asset = checkNotNull(updateAsset) { tr("Не удалось скачать обновление") }
-        check(size > 0 && digest.matches(Regex("[0-9a-f]{64}"))) { tr("Не удалось скачать обновление") }
-        val file = java.io.File(context.cacheDir.canonicalFile, "updates/$digest/$asset")
-        check(file.canonicalFile == file) { tr("Не удалось скачать обновление") }
-        return file
-    }
-
-    @Suppress("DEPRECATION")
-    private fun samePublisher(file: java.io.File, version: String): Boolean {
-        val pm = context.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        val local = pm.getPackageInfo(context.packageName, flags)
-        val apk = pm.getPackageArchiveInfo(file.path, flags) ?: return false
-        if (apk.packageName != context.packageName || apk.versionName != version) return false
-        // This distribution has a single current signer. Key rotation needs a separate reviewed migration.
-        if (Build.VERSION.SDK_INT >= 28) {
-            val signer = local.signingInfo?.apkContentsSigners?.singleOrNull() ?: return false
-            return apk.longVersionCode > local.longVersionCode && apk.signingInfo?.apkContentsSigners?.singleOrNull() == signer
-        }
-        val signer = local.signatures?.singleOrNull() ?: return false
-        return apk.versionCode > local.versionCode && apk.signatures?.singleOrNull() == signer
-    }
-
-    override suspend fun installUpdate(path: String, offer: app.ghostly.core.update.UpdateOffer) {
-        val file = updateTarget(offer.sha256, offer.size)
-        val message = tr("Не удалось запустить установку")
-        check(onScreen && updateResumed && offer.file == updateAsset && path == file.path) { message }
-        check(file.isFile && file.length() == offer.size && file.setReadOnly()) { message }
-        val hash = java.security.MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                hash.update(buffer, 0, n)
-            }
-        }
-        val actual = hash.digest().joinToString("") { "%02x".format(it) }
-        check(actual == offer.sha256 && samePublisher(file, offer.version)) { message }
-        check(onScreen && updateResumed) { message }
-        val needsPermission = Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()
-        val intent = if (needsPermission) {
-            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        } else {
-            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        // Serialize the last visibility check and dispatch with MainActivity.onPause/onStop.
+    override suspend fun openUpdateDownload(url: String) {
         withContext(Dispatchers.Main.immediate) {
-            check(onScreen && updateResumed) { message }
-            context.startActivity(intent)
-        }
-        if (needsPermission) {
-            throw IllegalStateException(tr("Разрешите Ghostly устанавливать приложения и нажмите «Обновить» ещё раз"))
+            check(onScreen && updateResumed && updateAsset != null) { tr("Не удалось открыть ссылку обновления") }
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
     }
 

@@ -343,15 +343,17 @@ private fun MainSettings(controller: GhostlyController, contentPadding: PaddingV
             ToggleRow(tr("Обновлять подписки"), tr("Автоматически, как просит провайдер"), s.autoUpdateSubs, Icons.Rounded.AutoMode) { v -> set { it.copy(autoUpdateSubs = v) } }
             if (controller.platform.updateAsset != null) {
                 ToggleRow(tr("Искать обновления приложения"), tr("Каждые 2 минуты"), s.autoCheckUpdates, Icons.Rounded.Refresh) { v -> set { it.copy(autoCheckUpdates = v) } }
-                ToggleRow(
-                    if (controller.platform.isDesktop) tr("Ставить обновления автоматически") else tr("Скачивать обновления автоматически"),
-                    if (controller.platform.isDesktop) tr("Скачается, проверится по SHA-256 и установится само; VPN включится обратно")
-                    else tr("Для установки нажмите «Обновить»"),
-                    s.autoInstallUpdates, Icons.Rounded.RocketLaunch,
-                ) { v -> set { it.copy(autoInstallUpdates = v) } }
-                if (!controller.platform.isDesktop) {
-                    ToggleRow(tr("Автообновление только по Wi-Fi"), tr("На мобильном интернете можно скачать обновление вручную"), s.autoUpdateWifiOnly, Icons.Rounded.Wifi) { v ->
-                        set { it.copy(autoUpdateWifiOnly = v) }
+                if (!controller.platform.updateInBrowser) {
+                    ToggleRow(
+                        if (controller.platform.isDesktop) tr("Ставить обновления автоматически") else tr("Скачивать обновления автоматически"),
+                        if (controller.platform.isDesktop) tr("Скачается, проверится по SHA-256 и установится само; VPN включится обратно")
+                        else tr("Для установки нажмите «Обновить»"),
+                        s.autoInstallUpdates, Icons.Rounded.RocketLaunch,
+                    ) { v -> set { it.copy(autoInstallUpdates = v) } }
+                    if (!controller.platform.isDesktop) {
+                        ToggleRow(tr("Автообновление только по Wi-Fi"), tr("На мобильном интернете можно скачать обновление вручную"), s.autoUpdateWifiOnly, Icons.Rounded.Wifi) { v ->
+                            set { it.copy(autoUpdateWifiOnly = v) }
+                        }
                     }
                 }
             }

@@ -90,6 +90,11 @@ fun UpdateBanner(controller: GhostlyController, modifier: Modifier = Modifier, c
                 }
             }
             val s = step
+            if (controller.platform.updateInBrowser) {
+                Spacer(Modifier.height(8.dp))
+                Text(tr("Скачайте APK в браузере, затем откройте файл и установите обновление"),
+                    style = MaterialTheme.typography.bodySmall, color = c.ink3)
+            }
             if (o.notes.isNotEmpty()) {
                 Text(
                     tr("Что нового"), style = MaterialTheme.typography.labelLarge, color = c.accent,
@@ -104,7 +109,8 @@ fun UpdateBanner(controller: GhostlyController, modifier: Modifier = Modifier, c
             } else if (!busy) {
                 Spacer(Modifier.height(10.dp))
                 AccentButton(
-                    if (step is UpdateStep.Failed) tr("Попробовать ещё раз") else tr("Обновить"),
+                    if (step is UpdateStep.Failed) tr("Попробовать ещё раз")
+                    else if (controller.platform.updateInBrowser) tr("Скачать обновление") else tr("Обновить"),
                     { controller.haptic(); controller.installUpdate(o) },
                     Modifier.fillMaxWidth(), icon = Icons.Rounded.SystemUpdate,
                 )

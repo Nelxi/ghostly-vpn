@@ -164,7 +164,7 @@ class Updater(
      * downloaded and launched again every two minutes. It is offered again after [AUTO_GAP_MS], at most
      * [AUTO_TRIES] times per version; the banner's «Обновить» always works.
      */
-    fun mayAutoInstall(version: String): Boolean = !gaveUp(version) && autoAllowed(version, lastTry(), nowMs())
+    fun mayAutoInstall(version: String): Boolean = !platform.updateInBrowser && !gaveUp(version) && autoAllowed(version, lastTry(), nowMs())
 
     @kotlin.concurrent.Volatile
     private var pausedVersion: String? = null
@@ -175,7 +175,7 @@ class Updater(
     @kotlin.concurrent.Volatile
     private var downloadingVersion: String? = null
 
-    fun mayAutoDownload(version: String): Boolean = pausedVersion != version &&
+    fun mayAutoDownload(version: String): Boolean = !platform.updateInBrowser && pausedVersion != version &&
         (preparedVersion != version || platform.canAutoInstall()) && autoDownloadAllowed() && mayAutoInstall(version)
 
     /** One download / hand-over at a time, whoever asked (the background loop or a tap). */
@@ -209,6 +209,22 @@ class Updater(
         downloadingVersion = offer.version
         var handedOver = false
         try {
+            if (platform.updateInBrowser) {
+                // A background check may offer an update, but only a user tap may open the browser.
+                if (auto) return
+                decisions.withLock {
+                    if (_offer.value != offer) return
+                    try {
+                        platform.openUpdateDownload("${SERVERS.first()}${offer.version}/${offer.file}")
+                        _step.value = UpdateStep.Idle
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _step.value = UpdateStep.Failed(e.message ?: tr("Не удалось открыть ссылку обновления"))
+                    }
+                }
+                return
+            }
             _step.value = UpdateStep.Downloading(0f)
             // Versioned folders first: a URL that never changes can't be served stale by a cache.
             val urls = (SERVERS.map { it + offer.version + "/" + offer.file } +

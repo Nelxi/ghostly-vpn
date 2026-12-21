@@ -161,6 +161,14 @@ interface PlatformInfo {
     /** Release file name for this platform/ABI ("Ghostly-Android.apk", "Ghostly-Windows.exe"); null = no self-update. */
     val updateAsset: String? get() = null
 
+    /** A manual update opens the HTTPS download in the browser instead of installing packages. */
+    val updateInBrowser: Boolean get() = false
+
+    /** Called only by an explicit update tap, never by the automatic updater. */
+    suspend fun openUpdateDownload(url: String) {
+        throw UnsupportedOperationException("browser updates are not supported here")
+    }
+
     /**
      * Downloads the first reachable of [urls], hashing while it streams; returns the local path only
      * if SHA-256 equals [sha256], otherwise deletes it and throws.

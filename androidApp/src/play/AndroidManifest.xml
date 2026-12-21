@@ -14,10 +14,4 @@
         </intent>
     </queries>
 
-    <application>
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.updates"
-            tools:node="remove" />
-    </application>
 </manifest>

@@ -2,6 +2,11 @@ name: Release candidate (Android and Windows)
 
 on:
   workflow_dispatch:
+    inputs:
+      android_only:
+        type: boolean
+        default: false
+        description: Build Android without rebuilding unchanged desktop packages
 
 permissions:
   contents: read
@@ -28,7 +33,7 @@ jobs:
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
           for apk in androidApp/build/outputs/apk/release/*.apk; do
             manifest=$("$AAPT" dump xmltree "$apk" AndroidManifest.xml)
-            if grep -Eq 'BIND_NOTIFICATION_LISTENER_SERVICE|NotificationListenerService|BIND_ACCESSIBILITY_SERVICE|android.permission.(READ_SMS|RECEIVE_SMS)' <<< "$manifest"; then
+            if grep -Eq 'BIND_NOTIFICATION_LISTENER_SERVICE|NotificationListenerService|BIND_ACCESSIBILITY_SERVICE|android.permission.(READ_SMS|RECEIVE_SMS|REQUEST_INSTALL_PACKAGES)' <<< "$manifest"; then
               echo "Unexpected sensitive access in $apk"
               exit 1
             fi
@@ -46,6 +51,7 @@ jobs:
           path: shared/build/test-results/jvmTest
 
   windows:
+    if: ${{ !inputs.android_only }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

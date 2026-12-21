@@ -39,6 +39,15 @@ class UpdaterTest {
         var cleanups = 0
         var download: suspend () -> Unit = {}
         var launch: () -> Unit = {}
+        var browserUpdates = false
+        var browserUrls = mutableListOf<String>()
+        var browserFailure = false
+        override val updateInBrowser: Boolean get() = browserUpdates
+
+        override suspend fun openUpdateDownload(url: String) {
+            check(!browserFailure) { "No browser available" }
+            browserUrls += url
+        }
 
         override suspend fun downloadVerified(urls: List<String>, sha256: String, size: Long, onProgress: (Float) -> Unit): String {
             downloads++
@@ -81,6 +90,48 @@ class UpdaterTest {
         digest: String = "a".repeat(64),
         size: Long = 10,
     ) = ReleaseManifest(version, mapOf("Ghostly-Android.apk" to ReleaseFile(size, digest, file)))
+
+    @Test
+    fun browserUpdateRequiresTapAndNeverDownloadsOrStartsInstaller() = runTest {
+        val rig = Rig()
+        rig.platform.browserUpdates = true
+        assertFalse(rig.updater.mayAutoInstall(rig.offer.version))
+        assertFalse(rig.updater.mayAutoDownload(rig.offer.version))
+        rig.updater.install(rig.offer, auto = true)
+        assertTrue(rig.platform.browserUrls.isEmpty())
+        rig.updater.install(rig.offer)
+        assertEquals(1, rig.platform.browserUrls.size)
+        assertTrue(rig.platform.browserUrls.single().endsWith("/dl/1.1.0/Ghostly-Android.apk"))
+        assertTrue(rig.platform.browserUrls.single().startsWith("https://"))
+        assertEquals(0, rig.platform.downloads)
+        assertEquals(0, rig.platform.launches)
+        assertNull(rig.stored)
+        assertEquals(UpdateStep.Idle, rig.updater.step.value)
+    }
+
+    @Test
+    fun browserFailureIsVisibleAndManualRetryWorksWithoutInstaller() = runTest {
+        val rig = Rig()
+        rig.platform.browserUpdates = true
+        rig.platform.browserFailure = true
+        rig.updater.install(rig.offer)
+        assertIs<UpdateStep.Failed>(rig.updater.step.value)
+        rig.platform.browserFailure = false
+        rig.updater.install(rig.offer)
+        assertEquals(1, rig.platform.browserUrls.size)
+        assertEquals(UpdateStep.Idle, rig.updater.step.value)
+        assertEquals(0, rig.platform.downloads)
+        assertEquals(0, rig.platform.launches)
+    }
+
+    @Test
+    fun revokedBrowserOfferCannotOpenDownloadLink() = runTest {
+        val rig = Rig()
+        rig.platform.browserUpdates = true
+        rig.updater.consider(rig.asset, listOf(release(digest = "b".repeat(64))), force = true)
+        rig.updater.install(rig.offer)
+        assertTrue(rig.platform.browserUrls.isEmpty())
+    }
 
     @Test
     fun tiedReleasesChooseNewestFileInEitherOrderAndKeepOneMetadataRecord() {
