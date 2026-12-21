@@ -17,7 +17,15 @@ class JvmBlockCheckTest {
     @Test
     fun tlsHandshakeFailureIsReportedOnlyAsTlsFailure() = runBlocking {
         ServerSocket(0).use { server ->
-            val worker = thread(isDaemon = true) { server.accept().use { it.setSoLinger(true, 0) } }
+            val worker = thread(isDaemon = true) {
+                server.accept().use {
+                    // Closing before the first TLS byte can reset connect() itself on Linux.
+                    // Wait for TLS to start so this fixture tests the intended stage.
+                    it.soTimeout = 5000
+                    check(it.inputStream.read() >= 0)
+                    it.setSoLinger(true, 0)
+                }
+            }
             assertEquals(BlockVerdict.TLS_BLOCKED, JvmBlockCheck.run(BlockTarget("127.0.0.1", server.localPort, "localhost")))
             worker.join(2000)
         }
