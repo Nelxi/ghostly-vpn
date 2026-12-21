@@ -16,28 +16,26 @@ import kotlinx.coroutines.withContext
  * The direct check behind [BlockVerdict] for Android and desktop. Must run on sockets that bypass
  * the tunnel (Android excludes the app from it; desktop checks go out directly).
  *
- * A TLS server is asked for its page over the same SNI the client uses: Reality forwards such a
- * stranger to its real "dest" site, so a big page comes back — and the TSPU's 16 KB freeze shows up
- * as a stall somewhere between ~8 and ~48 KB.
+ * Ordinary TLS targets are asked for an HTTP response. REALITY targets are TCP-only:
+ * an unauthenticated TLS request would test their camouflage site, not their proxy.
  */
 object JvmBlockCheck {
 
     suspend fun run(t: BlockTarget): BlockVerdict = withContext(Dispatchers.IO) {
-        if (!tcpOk(t.host, t.port, 3500)) {
-            return@withContext if (online()) BlockVerdict.IP_BLOCKED else BlockVerdict.OFFLINE
-        }
-        val sni = t.sni ?: return@withContext BlockVerdict.REACHABLE
         val raw = Socket()
+        var tlsReady = false
         try {
-            raw.connect(InetSocketAddress(t.host, t.port), 3500)
+            try {
+                raw.connect(InetSocketAddress(t.host, t.port), 3500)
+            } catch (_: IOException) {
+                return@withContext if (online()) BlockVerdict.IP_BLOCKED else BlockVerdict.OFFLINE
+            }
+            val sni = t.sni ?: return@withContext BlockVerdict.REACHABLE
             raw.soTimeout = 5000
             val ssl = trustAll.socketFactory.createSocket(raw, t.host, t.port, true) as SSLSocket
             ssl.sslParameters = ssl.sslParameters.apply { serverNames = listOf(SNIHostName(sni)) }
-            try {
-                ssl.startHandshake()
-            } catch (_: IOException) {
-                return@withContext BlockVerdict.TLS_BLOCKED
-            }
+            ssl.startHandshake()
+            tlsReady = true
             ssl.soTimeout = 4000
             val req = "GET / HTTP/1.1\r\nHost: $sni\r\n" +
                 "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36\r\n" +
@@ -53,12 +51,13 @@ object JvmBlockCheck {
                     total += n
                 }
             } catch (_: IOException) {
-                // Stalled or cut mid-stream: the TSPU freeze lands between ~8 and ~48 KB.
+                // Describe the observation without attributing the interruption to an operator.
                 if (total in 8 * 1024..48 * 1024) return@withContext BlockVerdict.TSPU_16KB
+                return@withContext BlockVerdict.HTTP_FAILED
             }
-            BlockVerdict.REACHABLE
+            if (total > 0) BlockVerdict.REACHABLE else BlockVerdict.HTTP_FAILED
         } catch (_: IOException) {
-            BlockVerdict.TLS_BLOCKED
+            if (tlsReady) BlockVerdict.HTTP_FAILED else BlockVerdict.TLS_BLOCKED
         } finally {
             runCatching { raw.close() }
         }

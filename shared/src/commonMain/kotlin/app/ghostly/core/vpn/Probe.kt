@@ -16,18 +16,27 @@ object Probe {
     const val UNAVAILABLE = Long.MIN_VALUE
     const val DEFAULT_URL = "https://www.gstatic.com/generate_204"
     internal const val FALLBACK_URL = "https://cp.cloudflare.com/generate_204"
+    internal const val OWNED_URL = "https://ghostlyvpn.com/route-check/v1"
+    private val builtInTargets = listOf(DEFAULT_URL, FALLBACK_URL, OWNED_URL)
 
     @Volatile var method: PingMethod = PingMethod.PROXY_GET
 
     /** HTTP method for probes through the proxy: HEAD only when the user picked it. */
     val httpMethod: String get() = if (method == PingMethod.PROXY_HEAD) "HEAD" else "GET"
 
-    fun expectedStatus(url: String): Int? = if (url == DEFAULT_URL || url == FALLBACK_URL) 204 else null
+    fun expectedStatus(url: String): Int? = if (url in builtInTargets) 204 else null
+
+    private fun targets(url: String): List<String> =
+        if (url in builtInTargets) listOf(url) + builtInTargets.filterNot { it == url } else listOf(url)
 
     /** Retry the built-in target against an independent host. Custom URLs are used as supplied. */
     suspend fun measure(url: String, request: suspend (String) -> Long?): Long? {
-        val ms = request(url)
-        return if (ms != null && ms != UNAVAILABLE && ms <= 0 && url == DEFAULT_URL) request(FALLBACK_URL) else ms
+        var last: Long? = null
+        for (target in targets(url)) {
+            last = request(target)
+            if (last == null || last == UNAVAILABLE || last > 0) return last
+        }
+        return last
     }
 
     /** Publish successes immediately and retry only servers whose first measurement failed. */
@@ -39,9 +48,10 @@ object Probe {
     ) {
         suspend fun attempt(batch: List<Server>, target: String): Map<String, Long> {
             val results = MutableStateFlow<Map<String, Long>>(emptyMap())
+            val ids = batch.map { it.id }.toSet()
             try {
                 request(batch, target) { id, ms ->
-                    if (ms != UNAVAILABLE) {
+                    if (id in ids && ms != UNAVAILABLE) {
                         results.update { it + (id to ms) }
                         if (ms > 0) result(id, ms)
                     }
@@ -55,11 +65,15 @@ object Probe {
         }
 
         val first = attempt(servers, url)
-        val failed = servers.filter { first[it.id]?.let { ms -> ms <= 0 } == true }
-        val retry = if (url == DEFAULT_URL && failed.isNotEmpty()) attempt(failed, FALLBACK_URL) else emptyMap()
+        val latest = first.toMutableMap()
+        for (target in targets(url).drop(1)) {
+            val failed = servers.filter { latest[it.id]?.let { ms -> ms <= 0 } == true }
+            if (failed.isEmpty()) break
+            latest.putAll(attempt(failed, target))
+        }
         servers.forEach { server ->
             if ((first[server.id] ?: 0) <= 0) {
-                val ms = retry[server.id] ?: first[server.id]
+                val ms = latest[server.id]
                 if (ms == null || ms <= 0) result(server.id, ms)
             }
         }
