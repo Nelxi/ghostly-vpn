@@ -192,7 +192,7 @@ if (hostOs == "linux") {
 }
 
 /** The one place to bump the desktop version (Windows/Linux use it as is, macOS as 1.x.y). */
-val ghostlyVersion = "0.3.77"
+val ghostlyVersion = "0.3.78"
 
 compose.desktop {
     application {
