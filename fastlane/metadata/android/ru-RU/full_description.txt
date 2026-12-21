@@ -1,4 +1,4 @@
-Ghostly VPN — официальное приложение VPN-сервиса Ghostly VPN (ghostlyvpn.com) с открытым кодом, на ядре Xray. Одна кнопка — и соединение защищено.
+Ghostly — официальное приложение сервиса Ghostly VPN (ghostlyvpn.com). Исходный код открыт, а для подключения достаточно одного нажатия. Приложение использует ядро Xray.
 
 <b>Главное</b>
 • Подключение одним нажатием на призрака, без ручной настройки.
@@ -24,4 +24,4 @@ Ghostly VPN — официальное приложение VPN-сервиса G
 
 Серверы в Нидерландах, Германии и Финляндии даёт подписка Ghostly VPN: на сайте ghostlyvpn.com или в Telegram-боте @GhostlyVPNruBot, первые 24 часа бесплатно. Аккаунт Ghostly VPN встроен в приложение. Подойдёт и любая другая подписка VLESS, VMess, Trojan, Shadowsocks или Hysteria2.
 
-Официальные ресурсы: сайт ghostlyvpn.com, Telegram-канал @GhostlyVpnRu, бот @GhostlyVPNruBot, поддержка @GhostlySupportBot. Проекты с похожим названием (@ghostlyvpn, ghostly.su, ghostly.my) к нам не относятся.
+Официальный сайт: ghostlyvpn.com. Ссылки на приложение, исходный код и поддержку в Telegram собраны на ghostlyvpn.com/about. Другие проекты с похожим названием к Ghostly VPN не относятся.

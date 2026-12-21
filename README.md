@@ -4,8 +4,8 @@
 
 <p align="center">
 <b><a href="https://ghostlyvpn.com/">Официальный сайт Ghostly VPN (Гостли ВПН)</a></b><br>
-VPN-сервис на ghostlyvpn.com и его приложение с открытым кодом<br>
-для Android, Windows, macOS и Linux на ядрах Xray и mihomo.<br>
+Официальное приложение сервиса Ghostly VPN (ghostlyvpn.com) с открытым кодом.<br>
+Для Android, Windows, macOS и Linux. Ядра Xray и mihomo.<br>
 Подписки VLESS · VMess · Trojan · Shadowsocks · Hysteria2 · XHTTP · Reality · Clash.
 </p>
 
@@ -26,11 +26,11 @@ VPN-сервис на ghostlyvpn.com и его приложение с откр�
   <img src="docs/screenshots/phone-servers.png" width="200" alt="Серверы">
 </p>
 
-## Ghostly VPN — сервис и приложение
+## О приложении Ghostly
 
-Ghostly VPN — это VPN-сервис со своими серверами в Нидерландах, Германии и Финляндии, и это его приложение:
-мы делаем его сами и держим код открытым. Аккаунт Ghostly VPN встроен прямо в приложение: подписка, баланс,
-устройства, продление картой или по СБП. Первые 24 часа бесплатно на [ghostlyvpn.com](https://ghostlyvpn.com).
+Мы разрабатываем Ghostly для VPN-сервиса [ghostlyvpn.com](https://ghostlyvpn.com/). В приложении можно проверить
+подписку, баланс и список устройств, а также продлить подписку картой или по СБП. Серверы Ghostly VPN находятся
+в Нидерландах, Германии и Финляндии. Попробовать сервис можно бесплатно: первые 24 часа считаются с первого подключения.
 
 ### Официальные ресурсы
 
@@ -43,14 +43,12 @@ Ghostly VPN — это VPN-сервис со своими серверами в 
 | Поддержка | [@GhostlySupportBot](https://t.me/GhostlySupportBot) |
 | Приложение и исходный код | [github.com/Nelxi/ghostly-vpn](https://github.com/Nelxi/ghostly-vpn) |
 
-Других официальных аккаунтов у нас нет. Проекты с похожим названием (Telegram @ghostlyvpn, @ghostly_robot,
-сайты ghostly.su, ghostly.my, ghostlysecure.pro) к Ghostly VPN не относятся. Подробнее:
-[ghostlyvpn.com/about](https://ghostlyvpn.com/about).
+Если нашли похожий сайт или аккаунт, сверьте адрес со [списком официальных ссылок Ghostly VPN](https://ghostlyvpn.com/about).
+Другие проекты с похожим названием к нам не относятся.
 
-> **English.** Ghostly VPN is a VPN service ([ghostlyvpn.com](https://ghostlyvpn.com)) and this repository is its
-> official open-source app. Official channels: Telegram [@GhostlyVpnRu](https://t.me/GhostlyVpnRu), bot
-> [@GhostlyVPNruBot](https://t.me/GhostlyVPNruBot), support [@GhostlySupportBot](https://t.me/GhostlySupportBot).
-> We are not affiliated with @ghostlyvpn, @ghostly_robot, ghostly.su, ghostly.my or ghostlysecure.pro.
+> **English.** This is the official source repository for Ghostly, the open-source app for the Ghostly VPN service
+> at [ghostlyvpn.com](https://ghostlyvpn.com/). For downloads and verified contact details, see
+> [our official links](https://ghostlyvpn.com/about). Other services with similar names are not affiliated with Ghostly VPN.
 
 ## «Ночь и свет»
 

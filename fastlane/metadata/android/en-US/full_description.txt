@@ -1,4 +1,4 @@
-Ghostly VPN is the official open-source app of the Ghostly VPN service (ghostlyvpn.com), built on the Xray core. One tap and your connection is protected.
+Ghostly is the official open-source app for the Ghostly VPN service at ghostlyvpn.com. It uses the Xray core and connects in one tap.
 
 <b>Highlights</b>
 • Connect with a single tap on the ghost — no manual setup.
@@ -23,4 +23,4 @@ The source code is published on GitHub under GPL-3.0. No ads, no trackers, no br
 
 Servers in the Netherlands, Germany and Finland come with a Ghostly VPN subscription at ghostlyvpn.com or the Telegram bot @GhostlyVPNruBot (first 24 hours free); the Ghostly VPN account is built into the app. Any other VLESS, VMess, Trojan, Shadowsocks or Hysteria2 subscription works too.
 
-Official channels: ghostlyvpn.com, Telegram @GhostlyVpnRu, bot @GhostlyVPNruBot, support @GhostlySupportBot. Not affiliated with @ghostlyvpn, ghostly.su or ghostly.my.
+Official website: ghostlyvpn.com. Find links to this app, its source code and our Telegram support at ghostlyvpn.com/about. Other services with similar names are not part of Ghostly VPN.
