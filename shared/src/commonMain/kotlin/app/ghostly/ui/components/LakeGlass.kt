@@ -79,7 +79,23 @@ internal fun LakeSceneCanvas(modifier: Modifier, lake: LakeGlass, time: State<Lo
             m.values[0]=pos.dx.x;m.values[1]=pos.dx.y
             m.values[4]=pos.dy.x;m.values[5]=pos.dy.y
             m.values[12]=pos.origin.x;m.values[13]=pos.origin.y
-            path.transform(m);mask.addPath(path)
+            path.transform(m)
+            val scene=lake.scene ?: continue
+            val root=pane.coords.findRootCoordinates()
+            val visible=if(root === scene.findRootCoordinates()) {
+                scene.localBoundingBoxOf(pane.coords,clipBounds=true)
+            } else {
+                val bounds=root.localBoundingBoxOf(pane.coords,clipBounds=true)
+                val a=scene.screenToLocal(root.localToScreen(bounds.topLeft))
+                val b=scene.screenToLocal(root.localToScreen(bounds.bottomRight))
+                if(!a.isSpecified || !b.isSpecified) continue
+                Rect(a,b)
+            }
+            if(visible.isEmpty) continue
+            val clip=Path().apply {addRect(visible)}
+            val clipped=Path.combine(PathOperation.Intersect,path,clip)
+            if(clipped.isEmpty) continue
+            mask.addPath(clipped)
             rects.add(path.getBounds())
         }
         if(rects.isNotEmpty()) {

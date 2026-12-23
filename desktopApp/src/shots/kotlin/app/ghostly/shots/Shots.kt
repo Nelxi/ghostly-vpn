@@ -62,6 +62,7 @@ private data class Shot(
 )
 
 private val SHOTS = listOf(
+    Shot("desktop-home-notice", "HOME", widthDp = 1164, heightDp = 740, scale = 1f, desktop = true, vpn = "connected", reducedMotion = true),
     Shot("home", "HOME"),
     Shot("home-on", "HOME", vpn = "connected"),
     Shot("home-connecting", "HOME", vpn = "connecting"),
@@ -127,6 +128,7 @@ fun main(args: Array<String>) {
         for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
             render(Shot("glass-extra-proxies-$vpn-$scale", "SETTINGS", widthDp = 1040, heightDp = 760,
                 scale = scale, desktop = true, vpn = vpn, settleMs = 3000, reducedMotion = true, extraProxyQa = true), out)
+        if ("desktop-home-notice" in only) render(SHOTS.single { it.name == "desktop-home-notice" }, out)
         } catch (failure: Throwable) {
             failure.printStackTrace()
             exitProcess(1)
@@ -361,7 +363,8 @@ private fun seed(dir: File, shot: Shot) {
     )
     val gb = 1_073_741_824L
     val profile = Profile(
-        id = "p1", name = "Ghostly VPN👻", url = "https://ghostlynex.fun/sub/sub_demo0000000000a1",
+        id = "p1", name = "Ghostly VPN👻", url = "https://ghostlyvpn.com/sub/sub_demo0000000000a1",
+        notice = if(shot.name == "desktop-home-notice") app.ghostly.core.model.ProviderNotice("Обычные серверы: 125 ГБ / безлимит\nLTE 1: заблокирован\nLTE 2: 5,58 ГБ / безлимит") else null,
         info = SubscriptionInfo(
             upload = 2 * gb, download = 9 * gb, total = 50 * gb, expire = now / 1000 + 12 * 86_400,
             pools = listOf(TrafficPool(POOL_REG, 9 * gb, 40 * gb, 10), TrafficPool(POOL_WL, 2 * gb, 10 * gb, 20)),

@@ -95,4 +95,31 @@ class LakeGlassOpticsTest {
         }
     }
 
+    @Test fun clippedOffscreenPaneCannotBlurTheHero() {
+        val lake=LakeGlass();val time=mutableLongStateOf(1L)
+        val scene=ImageComposeScene(320,220,Density(1f)) {
+            Box(Modifier.fillMaxSize()) {
+                LakeSceneCanvas(Modifier.fillMaxSize(),lake,time) {
+                    drawRect(Color.Black)
+                    drawRect(Color.White,Offset(0f,75f),Size(320f,3f))
+                }
+                CompositionLocalProvider(LocalLakeGlass provides lake,LocalGhostColors provides greyNight) {
+                    Box(Modifier.offset(50.dp,110.dp).size(190.dp,80.dp).then(Modifier.graphicsLayer {clip=true})) {
+                        Box(Modifier.offset(y=(-70).dp).size(190.dp,150.dp).plate(RoundedCornerShape(15.dp)))
+                    }
+                }
+            }
+        }
+        try {
+            repeat(4) {scene.render(it*16_000_000L).close()}
+            scene.render(80_000_000L).use { image ->
+                Bitmap().use {bitmap ->
+                    assertTrue(bitmap.allocPixels(image.imageInfo));assertTrue(image.readPixels(bitmap))
+                    assertTrue(Color(bitmap.getColor(140,76)).red>.95f,"clipped card must not darken or blur the hero stripe")
+                    assertTrue(Color(bitmap.getColor(140,70)).red<.01f,"clipped card must not leak blur above its viewport")
+                }
+            }
+        } finally {scene.close()}
+    }
+
 }

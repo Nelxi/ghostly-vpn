@@ -192,7 +192,7 @@ if (hostOs == "linux") {
 }
 
 /** The one place to bump the desktop version (Windows/Linux use it as is, macOS as 1.x.y). */
-val ghostlyVersion = "0.3.81"
+val ghostlyVersion = "0.3.82"
 
 compose.desktop {
     application {
@@ -201,7 +201,7 @@ compose.desktop {
         javaHome = javaToolchains.launcherFor {
             languageVersion.set(JavaLanguageVersion.of(21))
         }.get().metadata.installationPath.asFile.absolutePath
-        jvmArgs += listOf("-Dsun.java2d.uiScale.enabled=true", "-Xmx512m")
+        jvmArgs += listOf("-Dsun.java2d.uiScale.enabled=true", "-Xmx1g")
 
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Dmg, TargetFormat.Deb, TargetFormat.Rpm)
@@ -271,7 +271,7 @@ tasks.register<JavaExec>("shots") {
     providers.gradleProperty("only").orNull?.let { args(it.split(',')) }
     // -Psky=HH:MM[,rain|snow]: the lake at that time of day and weather (SkyClock.jvm.kt)
     providers.gradleProperty("sky").orNull?.let { systemProperty("ghostly.sky", it) }
-    jvmArgs("-Xmx512m")
+    jvmArgs("-Xmx1g")
 }
 
 tasks.register<JavaExec>("performancePreview") {
@@ -290,7 +290,7 @@ tasks.register<JavaExec>("performancePreview") {
     systemProperty("ghostly.perf.reducedMotion", providers.gradleProperty("perfReducedMotion").orElse("false").get())
     systemProperty("ghostly.perf.vpn", providers.gradleProperty("perfVpnState").orElse("connected").get())
     providers.gradleProperty("perfApi").orNull?.let { systemProperty("skiko.renderApi", it) }
-    jvmArgs("-Xmx512m")
+    jvmArgs("-Xmx1g")
     providers.gradleProperty("perfJfr").orNull?.let {
         val settings = layout.projectDirectory.file("src/shots/jfr/scene-cpu.jfc").asFile.invariantSeparatorsPath
         jvmArgs("-XX:StartFlightRecording=settings=$settings,filename=$it,dumponexit=true")
@@ -303,5 +303,5 @@ tasks.register<JavaExec>("accessoryPreview") {
     javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(JavaVersion.current().majorVersion)) })
     classpath = shots.runtimeClasspath
     args("--accessories", layout.buildDirectory.file("shots/accessories.png").get().asFile.absolutePath)
-    jvmArgs("-Xmx512m")
+    jvmArgs("-Xmx1g")
 }
