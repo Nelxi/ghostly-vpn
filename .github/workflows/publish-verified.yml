@@ -1,0 +1,76 @@
+name: Publish verified packages
+on:
+  workflow_dispatch:
+    inputs:
+      primary_run:
+        required: true
+      arm_run:
+        required: true
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-verified-0.3.82
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PRIMARY_RUN: ${{ inputs.primary_run }}
+      ARM_RUN: ${{ inputs.arm_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify completed builds and identical application sources
+        run: |
+          [[ "$PRIMARY_RUN" =~ ^[0-9]+$ && "$ARM_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIMARY_RUN/jobs" --jq '[.jobs[] | select(.name == "windows" or .name == "android" or ((.name | startswith("package (")) and ((.name | contains("AppleSilicon")) | not))) | .conclusion] | (length == 4 and all(. == "success"))' | grep -qx true
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARM_RUN/jobs" --jq '[.jobs[] | select(.name | contains("AppleSilicon")) | .conclusion] | (length == 1 and all(. == "success"))' | grep -qx true
+          for RUN in "$PRIMARY_RUN" "$ARM_RUN"; do
+            SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .head_sha)
+            git fetch --depth=1 origin "$SHA"
+            while IFS= read -r FILE; do
+              case "$FILE" in
+                .github/workflows/*) ;;
+                *) echo "::error::Application sources changed: $FILE"; exit 1 ;;
+              esac
+            done < <(git diff --name-only "$SHA" "$GITHUB_SHA")
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.primary_run }}
+          github-token: ${{ github.token }}
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.arm_run }}
+          github-token: ${{ github.token }}
+          name: ghostly-macOS-AppleSilicon
+          path: artifacts/ghostly-macOS-AppleSilicon
+      - name: Assemble release
+        run: python3 tools/release/assemble-all.py
+      - name: Publish complete release
+        run: |
+          gh release view v0.3.82 >/dev/null 2>&1 || gh release create v0.3.82 --target "$GITHUB_SHA" --title 'Ghostly 0.3.82' --notes-file docs/releases/0.3.82.md --draft
+          gh release view v0.3.82 --json isDraft --jq .isDraft | grep -qx true
+          gh release upload v0.3.82 out/* --clobber
+          gh release edit v0.3.82 --draft=false --latest
+      - name: Update both download mirrors
+        env:
+          MIRROR_KEY: ${{ secrets.RELEASE_MIRROR_KEY }}
+          KNOWN_HOSTS: ${{ secrets.RELEASE_KNOWN_HOSTS }}
+          NL_ENDPOINT: ${{ secrets.RELEASE_NL_ENDPOINT }}
+          FI_ENDPOINT: ${{ secrets.RELEASE_FI_ENDPOINT }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$MIRROR_KEY" > ~/.ssh/release_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/release_key ~/.ssh/known_hosts
+          HASH=$(sha256sum out/latest.json | cut -d' ' -f1)
+          for ENDPOINT in "$NL_ENDPOINT" "$FI_ENDPOINT"; do
+            read -r HOST PORT <<< "$ENDPOINT"
+            echo "::add-mask::$HOST"
+            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/release_key -p "$PORT" "root@$HOST" "0.3.82 $HASH"
+          done
+          curl -fsSL https://ghostlyvpn.com/dl/latest.json -o public-latest.json
+          echo "$HASH  public-latest.json" | sha256sum -c -
