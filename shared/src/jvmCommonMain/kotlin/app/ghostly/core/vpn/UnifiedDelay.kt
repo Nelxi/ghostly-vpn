@@ -24,18 +24,24 @@ object UnifiedDelay {
     private const val MAX_HEAD = 16 * 1024
     private const val MAX_BODY = 256 * 1024
 
-    init { LoopbackAuthenticator.install() }
-
     /** Through a loopback SOCKS port of a core, ms; negative on failure. */
     fun viaSocks(port: Int, url: String, method: String = Probe.httpMethod): Long =
         measure(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port)), url, method)
 
-    fun measure(proxy: Proxy, url: String, method: String = Probe.httpMethod): Long =
-        runCatching { measureOrThrow(proxy, url, method) }.getOrDefault(-1L)
+    fun measure(proxy: Proxy, url: String, method: String = Probe.httpMethod): Long {
+        LoopbackAuthenticator.install() // legacy JVM-proxy callers only; not scoped candidate sessions
+        return runCatching { measureOrThrow(proxy, url, method) }.getOrDefault(-1L)
+    }
 
-    private fun measureOrThrow(proxy: Proxy, url: String, method: String): Long {
+    /** Take a caller-owned socket so scoped authentication and cancellation never touch JVM global auth. */
+    fun viaConnection(socket: Socket, url: String, connect: (String, Int) -> Unit): Long =
+        runCatching { measureOrThrow(Proxy.NO_PROXY, url, Probe.httpMethod, socket, connect) }.getOrDefault(-1L)
+
+    private fun measureOrThrow(proxy: Proxy, url: String, method: String, provided: Socket? = null,
+                               connect: ((String, Int) -> Unit)? = null): Long {
         val uri = URI(url)
         val https = uri.scheme.equals("https", ignoreCase = true)
+        if (connect != null && (!https && !uri.scheme.equals("http", true) || uri.rawUserInfo != null)) return -1
         val host = uri.host ?: return -1
         val port = if (uri.port > 0) uri.port else if (https) 443 else 80
         val path = (uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
@@ -43,12 +49,12 @@ object UnifiedDelay {
         val request = ("$method $path HTTP/1.1\r\nHost: $hostHeader\r\nUser-Agent: Ghostly\r\n" +
             "Accept: */*\r\nConnection: keep-alive\r\n\r\n").toByteArray(Charsets.US_ASCII)
 
-        val raw = Socket(proxy)
+        val raw = provided ?: Socket(proxy)
         return raw.use {
             raw.tcpNoDelay = true
             raw.soTimeout = TIMEOUT_MS
             // Unresolved: the name goes to the proxy (SOCKS5 domain), as a real app's request would.
-            raw.connect(if (proxy.type() == Proxy.Type.DIRECT) InetSocketAddress(host, port) else InetSocketAddress.createUnresolved(host, port), TIMEOUT_MS)
+            if (connect != null) connect(host, port) else raw.connect(if (proxy.type() == Proxy.Type.DIRECT) InetSocketAddress(host, port) else InetSocketAddress.createUnresolved(host, port), TIMEOUT_MS)
             val sock: Socket = if (https) {
                 ((SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(raw, host, port, true) as SSLSocket)
                     .also {
@@ -61,7 +67,7 @@ object UnifiedDelay {
 
             val expected = Probe.expectedStatus(url)
             val warm = exchange(out, inp, request, method, expected) ?: return -1
-            val warmMs = if (https || proxy.type() == Proxy.Type.DIRECT) warm.ms else -1
+            val warmMs = if (https || (connect == null && proxy.type() == Proxy.Type.DIRECT)) warm.ms else -1
             if (!warm.reusable) return warmMs
 
             val samples = ArrayList<Long>(Latency.SAMPLES)
