@@ -333,7 +333,9 @@ fun GhostlyApp(controller: GhostlyController) {
                             transitionSpec = { travelSpec() },
                             modifier = Modifier.fillMaxSize().predictiveCard(tabPeek, app.ghostly.ui.screens.peekBrush()),
                         ) { t ->
-                            androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (t == tab)) {
+                            androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (t == tab),
+                                app.ghostly.ui.components.LocalAmbientTime provides rememberTravelDecorClock(heading, t != tab, controller.platform.isDesktop),
+                            ) {
                             Box(Modifier.fillMaxSize().travel(this@AnimatedContent, heading, leaving = t != tab), contentAlignment = Alignment.TopCenter) {
                                 Box(Modifier.widthIn(max = 620.dp).fillMaxSize()) {
                                     when (t) {
@@ -589,6 +591,31 @@ internal fun <T : Enum<T>> rememberPageMove(to: T): PageMove {
 }
 
 /**
+ * A fully faded outgoing page remains alive for interruption and state retention. Stop only
+ * its decorative redraws; on return give it the original live clock (including elapsed time).
+ * Never read the live clock in composition on each tick, including when capturing a frozen value.
+ */
+@Composable
+internal fun rememberTravelDecorClock(move: PageMove, leaving: Boolean, desktop: Boolean): androidx.compose.runtime.State<Long> {
+    val live = app.ghostly.ui.components.LocalAmbientTime.current
+    if (!desktop) return live
+    val invisible by remember(leaving, move) {
+        androidx.compose.runtime.derivedStateOf {
+            leaving && move.progress.value >= PAGE_FADE_START + PAGE_FADE_SPAN && pageIncomingAlpha(move.progress.value) >= 1f
+        }
+    }
+    return remember(live, invisible) {
+        if (invisible) androidx.compose.runtime.mutableLongStateOf(
+            androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { live.value },
+        ) else live
+    }
+}
+
+private const val PAGE_FADE_START = 0.06f
+private const val PAGE_FADE_SPAN = 0.72f
+private fun pageIncomingAlpha(p: Float) = smootherstep(((p - PAGE_FADE_START) / PAGE_FADE_SPAN).coerceIn(0f, 1f))
+
+/**
  * Tabs bring no transition of their own: [travel] moves them. The leaving page is held for the whole turn by
  * an exit that changes nothing (a scale to 1) and lasts as long as the travel.
  */
@@ -628,7 +655,7 @@ internal fun Modifier.travel(scope: androidx.compose.animation.AnimatedVisibilit
         // One clock for both pages: 0 when the change starts, 1 when it is over.
         val p = move.progress.value
         val blurMax = 10.dp.toPx()
-        val incoming = smootherstep(((p - 0.06f) / 0.72f).coerceIn(0f, 1f))
+        val incoming = pageIncomingAlpha(p)
         if (reduce) {
             alpha = if (leaving) 1f - incoming else incoming
             return@graphicsLayer

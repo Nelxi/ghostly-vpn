@@ -1,6 +1,7 @@
 package app.ghostly.ui.components
 
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -179,11 +180,33 @@ fun Modifier.spotlight(color: Color, radius: Dp = 240.dp): Modifier = composed {
                 }
             }
         }
-    }.drawWithContent {
-        drawContent()
-        if (a > 0.01f) {
-            val r = radius.toPx()
-            drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.13f * a), Color.Transparent), pos, r), r, pos)
+    }.drawWithCache {
+        val light = HoverSpotlight(radius.toPx())
+        onDrawWithContent {
+            drawContent()
+            if (a > 0.01f) light.draw(this, color.copy(alpha = 0.13f * a), pos)
+        }
+    }
+}
+
+/** Reuse the last exact gradient as the pointer moves. Fade-in colours are not quantized. */
+internal class HoverSpotlight(private val radius: Float) {
+    private var lastColor = Color.Unspecified
+    private var cached: Brush? = null
+
+    internal fun brush(color: Color): Brush {
+        val old = cached
+        if (old != null && color == lastColor) return old
+        return Brush.radialGradient(listOf(color, Color.Transparent), Offset.Zero, radius).also {
+            lastColor = color
+            cached = it
+        }
+    }
+
+    fun draw(scope: androidx.compose.ui.graphics.drawscope.DrawScope, color: Color, pos: Offset) {
+        with(scope) {
+            val gradient = brush(color)
+            translate(left = pos.x, top = pos.y) { drawCircle(gradient, radius, Offset.Zero) }
         }
     }
 }

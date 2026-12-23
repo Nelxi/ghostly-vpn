@@ -125,7 +125,7 @@ fun AccentButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifie
             .background(c.accent)
             .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.Transparent), endY = 54f))
             .sheen(interaction, strength = 0.18f)
-            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha; alpha = if (enabled) 1f else 0.45f }
+            .buttonContentAlpha(enabled)
             .hoverSound().clickable(interaction, null, enabled = enabled, onClick = onClick)
             .padding(horizontal = 22.dp, vertical = 15.dp),
         horizontalArrangement = Arrangement.Center,
@@ -134,6 +134,12 @@ fun AccentButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifie
         icon?.let { Icon(it, null, tint = c.accentInk, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
         Text(text, style = MaterialTheme.typography.labelLarge.withDarkTextShadow().copy(fontWeight = FontWeight.Bold), color = c.accentInk, maxLines = 1)
     }
+}
+
+/** No need to isolate enabled content for a fade of exactly 1. Disabled compositing stays unchanged. */
+internal fun Modifier.buttonContentAlpha(enabled: Boolean): Modifier = if (enabled) this else graphicsLayer {
+    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+    alpha = 0.45f
 }
 
 /** Secondary action: a plate pill with a hairline edge (the night shows through it a little). */
