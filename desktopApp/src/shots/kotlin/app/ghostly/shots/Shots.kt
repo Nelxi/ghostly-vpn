@@ -116,16 +116,16 @@ fun main(args: Array<String>) {
     val out = File(args.firstOrNull() ?: "build/shots").apply { mkdirs() }
     val only = args.drop(1).flatMap { it.split(',') }.filter { it.isNotBlank() }.toSet()
     runBlocking { app.ghostly.i18n.L10n.load("ru") }
-    if ("glass-qa" in only) {
+    if ("glass-qa" in only || "glass-extra-qa" in only) {
         // Headless material review; unlike performancePreview this never captures the user's screen.
-        for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
+        if ("glass-qa" in only) for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
             for (tab in listOf("HOME", "SETTINGS", "SERVERS")) {
                 render(Shot("glass-${tab.lowercase()}-$vpn-$scale", tab, widthDp = 1040, heightDp = 700,
                     scale = scale, desktop = true, vpn = vpn, settleMs = 1800, reducedMotion = true), out)
             }
         for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
             render(Shot("glass-extra-proxies-$vpn-$scale", "SETTINGS", widthDp = 1040, heightDp = 760,
-                scale = scale, desktop = true, vpn = vpn, settleMs = 2200, reducedMotion = true, extraProxyQa = true), out)
+                scale = scale, desktop = true, vpn = vpn, settleMs = 3000, reducedMotion = true, extraProxyQa = true), out)
         exitProcess(0)
     }
     for (shot in SHOTS) {
@@ -275,6 +275,8 @@ private fun render(shot: Shot, out: File) {
             yield(n); for (child in n.children) yieldAll(tree(child))
         }
         fun nodes() = scene.semanticsOwners.asSequence().flatMap { tree(it.rootSemanticsNode) }
+        fun extraLabel() = nodes().firstOrNull { n -> n.config.getOrNull(SemanticsProperties.Text)
+            .orEmpty().any { it.text.contains("11080") && it.text.contains("SOCKS", ignoreCase = true) } }
         while (true) {
             val ms = (System.nanoTime() - t0) / 1_000_000
             if (ms >= shot.settleMs) break
@@ -285,14 +287,24 @@ private fun render(shot: Shot, out: File) {
                 val click = label?.let { n -> generateSequence(n) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsActions.OnClick)?.action }.firstOrNull() }
                 openedProxy = click?.invoke() == true
             }
-            if (shot.extraProxyQa && openedProxy && !scrolledProxy && ms > 1250) {
-                val list = nodes().firstOrNull { n -> n.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke()?.let { it > 0 } == true }
-                scrolledProxy = list?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, 710f * shot.scale) == true
+            if (shot.extraProxyQa && openedProxy && !scrolledProxy && ms > 650) {
+                val target = extraLabel()
+                val list = target?.let { label -> generateSequence(label) { it.parent }.firstOrNull { n ->
+                    n.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke()?.let { it > 0 } == true
+                } }
+                // The desktop sidebar can scroll too. Act only on the list containing our fixture port.
+                val dy = target?.let { it.positionInRoot.y - 200f * shot.scale }
+                if (dy != null && dy > 0) scrolledProxy = list?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, dy) == true
             }
             if (ms in window) frame.encodeToData(EncodedImageFormat.PNG)?.let { File(out, "${shot.name}-$ms.png").writeBytes(it.bytes) }
             Thread.sleep(8)
         }
-        if (shot.extraProxyQa) check(openedProxy && scrolledProxy) { "QA did not reach the synthetic extra-proxy section" }
+        if (shot.extraProxyQa) {
+            val top = extraLabel()?.positionInRoot?.y
+            check(openedProxy && scrolledProxy && top != null && top in (82f*shot.scale)..(h-80f*shot.scale)) {
+                "QA extra-proxy row is not in the viewport: opened=$openedProxy, scrolled=$scrolledProxy, fixtureTop=$top, height=$h"
+            }
+        }
         val image = scene.render(System.nanoTime() - t0)
         val png = image.encodeToData(EncodedImageFormat.PNG) ?: error("no png")
         File(out, "${shot.name}.png").writeBytes(png.bytes)
