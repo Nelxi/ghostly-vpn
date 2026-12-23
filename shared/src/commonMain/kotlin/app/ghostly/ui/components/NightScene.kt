@@ -675,6 +675,27 @@ private class AuroraBuffer {
     }
 }
 
+/** The island outlines depend only on camera geometry, not time, lighting, or weather. */
+internal class IslandGeometryStamp {
+    private var width = Float.NaN
+    private var horizon = Float.NaN
+    private var yaw = Float.NaN
+    private var zoom = Float.NaN
+    private var skyHeight = Float.NaN
+
+    fun changed(width: Float, horizon: Float, yaw: Float, zoom: Float, skyHeight: Float): Boolean {
+        if (this.width == width && this.horizon == horizon && this.yaw == yaw &&
+            this.zoom == zoom && this.skyHeight == skyHeight
+        ) return false
+        this.width = width
+        this.horizon = horizon
+        this.yaw = yaw
+        this.zoom = zoom
+        this.skyHeight = skyHeight
+        return true
+    }
+}
+
 // ============================================================================ the scene
 
 /**
@@ -764,6 +785,7 @@ fun NightScene(
     val mirrorLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val ghostRec = remember { LongArray(2) { Long.MIN_VALUE } } // [time, size]
     val isles = remember { arrayOf(Path(), Path(), Path(), Path()) }
+    val islandGeometry = remember { IslandGeometryStamp() }
     // The real local time: sampled now and then, carried forward by the ambient clock in between.
     val skyClock = remember { LongArray(2) { Long.MIN_VALUE } } // [ambient ms at sample, wall-clock ms]
     val birdPath = remember { Path() }
@@ -1318,9 +1340,11 @@ fun NightScene(
             }
             val farIsle = lerp(lerp(lerp(OFF_ISLAND, OFF_SKY_HORIZON, 0.45f), lerp(palette.island, palette.skyHorizon, 0.4f), e), muted(DAY_FAR_ISLE, vivid), dayK * (1f - 0.3f * overcast))
             val nearIsle = lerp(lerp(OFF_ISLAND, palette.island, e), muted(DAY_ISLAND, vivid), dayK * (1f - 0.3f * overcast))
-            if (hz > 0f && hz < h) {
-                isle(isles[0], isles[1], FAR_ISLES, DEPTH_FAR_ISLES)
-                isle(isles[2], isles[3], NEAR_ISLES, DEPTH_NEAR_ISLES)
+            if (hz > 0f && hz < h && w > 0f) {
+                if (islandGeometry.changed(w, hz, yaw, zoom, skyH)) {
+                    isle(isles[0], isles[1], FAR_ISLES, DEPTH_FAR_ISLES)
+                    isle(isles[2], isles[3], NEAR_ISLES, DEPTH_NEAR_ISLES)
+                }
                 drawPath(isles[0], farIsle)
                 drawPath(isles[1], palette.light.copy(alpha = 0.10f * e), style = Stroke(0.8.dp.toPx()))
                 drawPath(isles[2], nearIsle)
