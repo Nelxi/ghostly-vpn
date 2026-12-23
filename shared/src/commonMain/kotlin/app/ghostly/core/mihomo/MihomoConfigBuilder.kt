@@ -38,7 +38,7 @@ data class MihomoIngress(
 }
 
 /** Selecting [choice] in [group] after the core is up; [providerIndex] picks a proxy of a provider by position. */
-data class MihomoPick(val group: String, val choice: String? = null, val provider: String? = null, val providerIndex: Int = -1)
+data class MihomoPick(val group: String, val choice: String? = null, val provider: String? = null, val providerIndex: Int = -1, val expectedName: String? = null, val uniqueLabel: Boolean = true)
 
 /** A ready config plus the links file for link-based profiles and the selection to apply after start. */
 data class MihomoPlan(val config: JsonObject, val links: String?, val picks: List<MihomoPick>)
@@ -91,7 +91,7 @@ object MihomoConfigBuilder {
                 MihomoProfiles.selectPath(provided, server.name).map { (g, c) -> MihomoPick(g, c) }.ifEmpty { null }
             provided == null && server.link != null && profile != null -> {
                 val index = orderedLinks(profile.servers).indexOfFirst { it.id == server.id }
-                if (index < 0) null else listOf(MihomoPick(MAIN_GROUP, provider = LINKS_PROVIDER, providerIndex = index))
+                if (index < 0) null else listOf(MihomoPick(MAIN_GROUP, provider = LINKS_PROVIDER, providerIndex = index, expectedName = server.name, uniqueLabel = profile.servers.count { it.name == server.name && it.link != null } == 1))
             }
             else -> null
         }
@@ -213,7 +213,8 @@ object MihomoConfigBuilder {
         cfg["rules"] = strings(rules)
         val picks = when (storedChoice) {
             AUTO_GROUP, FALLBACK_GROUP -> listOf(MihomoPick(MAIN_GROUP, choice = storedChoice))
-            else -> listOf(MihomoPick(MAIN_GROUP, provider = LINKS_PROVIDER, providerIndex = index))
+            else -> listOf(MihomoPick(MAIN_GROUP, provider = LINKS_PROVIDER, providerIndex = index, expectedName = linkServers[index].name,
+                uniqueLabel = linkServers.count { it.name == linkServers[index].name } == 1))
         }
         return MihomoPlan(JsonObject(cfg), links, picks)
     }

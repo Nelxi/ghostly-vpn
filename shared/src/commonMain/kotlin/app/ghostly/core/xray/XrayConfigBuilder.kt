@@ -114,12 +114,11 @@ object XrayConfigBuilder {
         cfg["dns"] = dns(cfg["dns"] as? JsonObject, settings)
 
         cfg["stats"] = JsonObject(emptyMap())
-        cfg["policy"] = buildJsonObject {
-            putJsonObject("system") {
-                put("statsOutboundUplink", true)
-                put("statsOutboundDownlink", true)
-            }
-        }
+        val policy = (cfg["policy"] as? JsonObject).orEmpty()
+        val system = (policy["system"] as? JsonObject).orEmpty()
+        cfg["policy"] = JsonObject(policy + ("system" to JsonObject(system + mapOf(
+            "statsOutboundUplink" to JsonPrimitive(true), "statsOutboundDownlink" to JsonPrimitive(true),
+        ))))
         return JsonObject(cfg)
     }
 

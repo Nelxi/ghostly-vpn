@@ -915,5 +915,6 @@
  "Каскад": "Kademeli bağlantı",
  "Через Москву": "Moskova üzerinden",
  "У каждого прокси свой порт. Сервер основного подключения выбирается отдельно.": "Her proxy’nin kendi bağlantı noktası vardır. Ana bağlantının sunucusu ayrı seçilir.",
- "Порт уже занят. Выбери другой.": "Bağlantı noktası kullanımda. Başka birini seç."
+ "Порт уже занят. Выбери другой.": "Bağlantı noktası kullanımda. Başka birini seç.",
+ "Не удалось переключиться на выбранный сервер": "Seçilen sunucuya geçilemedi"
 }

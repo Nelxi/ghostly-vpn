@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.update
 import app.ghostly.core.mihomo.forCore
 import app.ghostly.core.mihomo.visibleFor
 import app.ghostly.core.mihomo.withFetched
+import app.ghostly.core.sub.reconcileRoutes
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -105,6 +106,7 @@ class GhostlyController(
     private val _favorites = MutableStateFlow(_ui.value.favorites)
     val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
 
+    private val pingEpoch = MutableStateFlow(0L)
     private val _pings = MutableStateFlow(_ui.value.pings.takeIf { _ui.value.pingCacheVersion == PING_CACHE_VERSION }.orEmpty())
     val pings: StateFlow<Map<String, Ping>> = _pings.asStateFlow()
 
@@ -455,7 +457,10 @@ class GhostlyController(
 
     fun profileOf(serverId: String): Profile? = _profiles.value.firstOrNull { p -> p.servers.any { it.id == serverId } }
 
-    fun selectedServer(): Server? = server(_selected.value) ?: allServers().firstOrNull()
+    fun selectedServer(): Server? {
+        val wanted = _selected.value
+        return if (wanted == null) allServers().firstOrNull() else server(wanted)
+    }
 
     // ------------------------------------------------------------------ import
 
@@ -660,9 +665,14 @@ class GhostlyController(
             try {
                 val parsed = subs.fetch(url, profileId, backend.appPort, mihomo = _settings.value.core == app.ghostly.core.model.CoreType.MIHOMO, nodeHosts = nodeHosts(listOf(profile)))
                 val movedTo = domainFailover(profileId, url, parsed.fetchedFrom)
+                var reconciled = parsed
+                var previous = profile
                 _profiles.update { list ->
                     list.map {
-                        if (it.id != profileId) it else it.withFetched(parsed.servers, parsed.mihomo).copy(
+                        if (it.id != profileId) return@map it
+                        previous = it
+                        reconciled = parsed.copy(servers = it.reconcileRoutes(parsed.servers, parsed.mihomo != null))
+                        it.withFetched(reconciled.servers, parsed.mihomo).copy(
                             url = movedTo ?: it.url,
                             name = parsed.title ?: it.name,
                             info = parsed.info ?: it.info,
@@ -683,11 +693,23 @@ class GhostlyController(
                 if (_settings.value.core == app.ghostly.core.model.CoreType.MIHOMO && parsed.mihomo == null && parsed.servers.all { it.config != null } && warnedXrayOnly.add(profileId)) {
                     _events.emit(tr("«{0}»: провайдер отдаёт только формат Xray — на ядре Mihomo эта подписка не показывается", profile.name))
                 }
-                // Selection is id-based (profile id + index), so it survives; fall back if the server vanished.
-                if (server(_selected.value) == null) parsed.servers.firstOrNull()?.let { select(it.id) }
+                val prior = if ((previous.mihomo != null) == (reconciled.mihomo != null)) previous.servers
+                    else previous.stash?.takeIf { (it.mihomo != null) == (reconciled.mihomo != null) }?.servers.orEmpty()
+                val updated = reconciled.servers.associateBy { it.id }
+                val removed = prior.filter { it.id !in updated }.mapTo(mutableSetOf()) { it.id }
+                val changed = prior.filter { updated[it.id] != it || (parsed.mihomo != null && previous.mihomo != parsed.mihomo) }.mapTo(mutableSetOf()) { it.id }
+                if (changed.isNotEmpty()) { _pings.update { it - changed }; failedAt.update { it - changed } }
+                if (removed.isNotEmpty()) _favorites.update { it - removed }
+                if (changed.isNotEmpty() || removed.isNotEmpty()) saveUi()
+                val wanted = _selected.value
+                if (wanted == null) reconciled.servers.firstOrNull()?.let { select(it.id) }
+                else if (wanted in removed && server(wanted) == null) {
+                    // Keep the unresolved manual ID as a tombstone; never silently dial the new row at its index.
+                    _events.emit(tr("Сервера «{0}» больше нет в подписке — выбери другой", prior.first { it.id == wanted }.name))
+                }
                 // The provider changed what the running tunnel is built from (an entry address moved, a node
                 // was added): apply it now. Otherwise the core keeps the old config until the user reconnects.
-                else if (backend.state.value is VpnState.Connected && tunnelChanged(profile, parsed)) {
+                else if (backend.state.value is VpnState.Connected && tunnelChanged(previous, reconciled)) {
                     val t = now()
                     if (t - (appliedAt[profileId] ?: 0L) > 10 * 60_000L) {
                         appliedAt[profileId] = t
@@ -1039,8 +1061,12 @@ class GhostlyController(
         val session = backend.state.value
         val previous = _pings.value
         val profilesAtStart = _profiles.value
+        val expected = targets.associateBy { it.id }
+        val stamp = pingEpoch.value
         fun publish(id: String, ms: Long?) {
             val current = _settings.value
+            if (id !in expected || stamp != pingEpoch.value || (profilesAtStart !== _profiles.value &&
+                (server(id) != expected[id] || profilesAtStart.firstOrNull { p -> p.servers.any { it.id == id } }?.mihomo != profileOf(id)?.mihomo))) return
             if (ms == null || backend.state.value != session ||
                 current.core != settings.core || current.pingMethodOf(current.core) != method ||
                 current.pingUrlOf(current.core) != url) {
@@ -1111,6 +1137,7 @@ class GhostlyController(
         scope.launch(Dispatchers.IO) {
             try {
                 val verdict = platform.blockCheck(target) ?: return@launch
+                if (_pings.value[id] != result || server(id)?.let { app.ghostly.core.vpn.BlockCheck.target(it) } != target) return@launch
                 report("block", server(id), 0, block = verdict.name)
                 _pings.update { m -> if (m[id] == result) m + (id to result.copy(block = verdict)) else m }
             } finally {
@@ -1155,7 +1182,7 @@ class GhostlyController(
     suspend fun connect() {
         val server = selectedServer()
         if (server == null) {
-            _events.emit(tr("Сначала добавь подписку ♡"))
+            _events.emit(if (allServers().isNotEmpty()) tr("Выбери сервер в приложении") else tr("Сначала добавь подписку ♡"))
             return
         }
         if (backend.needsPermission() && !backend.requestPermission()) {
@@ -1783,6 +1810,12 @@ class GhostlyController(
         if (after == before) return
         if (before.qualityReports != after.qualityReports) quality.setEnabled(after.qualityReports)
         _settings.value = after
+        if (before.core != after.core || before.pingMethodOf(before.core) != after.pingMethodOf(after.core) ||
+            before.pingUrlOf(before.core) != after.pingUrlOf(after.core)) {
+            pingEpoch.update { it + 1 }
+            _pings.value = emptyMap()
+            saveUi()
+        }
         if ((before.extraProxies.any { it.mode == ExtraProxyMode.FAILOVER } || after.extraProxies.any { it.mode == ExtraProxyMode.FAILOVER }) &&
             (before.extraProxies != after.extraProxies || before.allowLan != after.allowLan || before.core != after.core ||
                 before.pingUrlOf(before.core) != after.pingUrlOf(after.core))) extraSupervisor.refresh()
@@ -2017,7 +2050,7 @@ class GhostlyController(
     private fun newId() = "p" + now().toString(36) + Random.nextInt(1 shl 16).toString(36)
 
     companion object {
-        private const val PING_CACHE_VERSION = 1
+        private const val PING_CACHE_VERSION = 2
         private const val PROFILES = "profiles.json"
         private const val SETTINGS = "settings.json"
         private const val STATE = "state.json"

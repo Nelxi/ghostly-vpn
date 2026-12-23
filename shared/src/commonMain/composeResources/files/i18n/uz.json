@@ -915,5 +915,6 @@
  "Каскад": "Kaskad",
  "Через Москву": "Moskva orqali",
  "У каждого прокси свой порт. Сервер основного подключения выбирается отдельно.": "Har bir proksining oʻz porti bor. Asosiy ulanish serveri alohida tanlanadi.",
- "Порт уже занят. Выбери другой.": "Port band. Boshqa portni tanlang."
+ "Порт уже занят. Выбери другой.": "Port band. Boshqa portni tanlang.",
+ "Не удалось переключиться на выбранный сервер": "Tanlangan serverga oʻtib boʻlmadi"
 }

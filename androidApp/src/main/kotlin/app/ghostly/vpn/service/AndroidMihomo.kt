@@ -185,15 +185,23 @@ object AndroidMihomo : MihomoCore {
                         client.log = { log("api: $it") }
                         // The core answers once the config is applied; normally right away.
                         var tries = 0
-                        while (!client.ready() && tries++ < 50) delay(100)
-                        log(if (tries >= 50) "controller NOT ready on 127.0.0.1:${p.controller} after ${tries * 100} ms" else "controller ready after ~${tries * 100} ms")
+                        var ready = client.ready()
+                        while (!ready && tries++ < 50) { delay(100); ready = client.ready() }
+                        log(if (!ready) "controller NOT ready on 127.0.0.1:${p.controller} after ${tries * 100} ms" else "controller ready after ~${tries * 100} ms")
                         if (!isActive) return@launch
-                        val applied = client.applyPicks(p.picks)
+                        val applied = ready && client.applyPicks(p.picks)
                         if (!isActive) return@launch
-                        log("applyPicks(${p.picks.size}): " + (if (applied) "ok" else "FAILED") + " " + p.picks.joinToString { pk -> "${pk.group}→${pk.choice ?: "${pk.provider}#${pk.providerIndex}"}" })
-                        // What the core actually routes by now — the one line that settles "did it apply".
-                        log("groups now: " + client.groups().joinToString { g -> "${g.name}=${g.now}" })
-                        if (!isActive) return@launch
+                        if (!applied) {
+                            synchronized(this@AndroidMihomo) {
+                                if (pending === p && state.value == VpnState.Connecting) {
+                                    // Stop this unconfirmed session; never expose its fallback as the requested route.
+                                    app.startService(Intent(app, MihomoVpnService::class.java).setAction(MihomoVpnService.ACTION_STOP))
+                                    stopLocal()
+                                    mutableState.value = VpnState.Failed(tr("Не удалось переключиться на выбранный сервер"), retryable = false)
+                                }
+                            }
+                            return@launch
+                        }
                         val coreVersion = client.version()
                         log("core version: $coreVersion")
                         synchronized(this@AndroidMihomo) {
