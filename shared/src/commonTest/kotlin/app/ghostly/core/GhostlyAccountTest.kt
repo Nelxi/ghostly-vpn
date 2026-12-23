@@ -19,10 +19,10 @@ class GhostlyAccountTest {
     @Test
     fun withoutAnAnswerThePersonStillLandsOnTheRightSection() {
         val url = "https://ghostlynex.fun/sub/sub_abc123#Ghostly"
-        assertEquals("https://ghostlynex.fun/#cabinet", GhostlyAccount.fallback(url, "cabinet"))
-        assertEquals("https://ghostlynex.fun/#renew=sub_abc123", GhostlyAccount.fallback(url, "renew"))
-        assertEquals("https://ghostlynex.fun/#notices", GhostlyAccount.fallback(url, "notices"))
-        assertEquals("https://ghostlynex.fun/#cabinet", GhostlyAccount.fallback(url, "anything"))
+        assertEquals("https://ghostlyvpn.com/#cabinet", GhostlyAccount.fallback(url, "cabinet"))
+        assertEquals("https://ghostlyvpn.com/#renew=sub_abc123", GhostlyAccount.fallback(url, "renew"))
+        assertEquals("https://ghostlyvpn.com/#notices", GhostlyAccount.fallback(url, "notices"))
+        assertEquals("https://ghostlyvpn.com/#cabinet", GhostlyAccount.fallback(url, "anything"))
     }
 
     @Test
@@ -38,7 +38,7 @@ class GhostlyAccountTest {
         // A server that knows nothing about pairing (or a device not on the subscription at all).
         assertEquals(
             "Вход без пароля работает на устройстве, где подписку добавили первой. Здесь войдите на сайте сами",
-            GhostlyAccount.hint(GhostlyAccount.Link(ok = true, reason = "not_first_device", url = "https://ghostlynex.fun/#cabinet")),
+            GhostlyAccount.hint(GhostlyAccount.Link(ok = true, reason = "not_first_device", url = "https://ghostlyvpn.com/#cabinet")),
         )
         // Signed in: nothing to say.
         assertNull(GhostlyAccount.hint(GhostlyAccount.Link(ok = true, login = true, url = "https://ghostlynex.fun/?app=x#cabinet")))

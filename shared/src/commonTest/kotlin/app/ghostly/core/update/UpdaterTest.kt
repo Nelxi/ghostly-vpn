@@ -102,7 +102,7 @@ class UpdaterTest {
         rig.updater.install(rig.offer)
         assertEquals(1, rig.platform.browserUrls.size)
         assertTrue(rig.platform.browserUrls.single().endsWith("/dl/1.1.0/Ghostly-Android.apk"))
-        assertTrue(rig.platform.browserUrls.single().startsWith("https://"))
+        assertEquals("https://ghostlyvpn.com/dl/1.1.0/Ghostly-Android.apk", rig.platform.browserUrls.single())
         assertEquals(0, rig.platform.downloads)
         assertEquals(0, rig.platform.launches)
         assertNull(rig.stored)
@@ -223,7 +223,7 @@ class UpdaterTest {
         val r = Rig()
         r.updater.install(r.offer)
         assertEquals(listOf(
-            "https://ghostlynex.fun/dl/1.1.0/Ghostly-Android.apk",
+            "https://ghostlyvpn.com/dl/1.1.0/Ghostly-Android.apk",
             "https://github.com/Nelxi/ghostly-vpn/releases/download/v1.1.0/Ghostly-Android.apk",
         ), r.platform.downloadUrls.take(2))
     }

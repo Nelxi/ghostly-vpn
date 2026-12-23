@@ -119,7 +119,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import app.ghostly.i18n.tr
 
-const val SITE_URL = "https://ghostlynex.fun"
+const val SITE_URL = "https://ghostlyvpn.com"
 
 internal enum class Tab {
     HOME, SERVERS, ACCOUNT, SETTINGS;

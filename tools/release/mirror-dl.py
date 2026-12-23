@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 
 
@@ -49,6 +50,8 @@ def asset_version(metadata, release_version):
 
 
 def fetch(url, destination, bounds=None):
+    # Avoid a stale cached GitHub redirect when a range request is retried.
+    url += ("&" if "?" in url else "?") + f"mirror_fetch={time.time_ns()}"
     command = [
         "curl", "--fail", "--silent", "--show-error", "--location",
         "--retry", "3", "--connect-timeout", "10", "--max-time", "180",

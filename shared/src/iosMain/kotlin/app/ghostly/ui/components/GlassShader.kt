@@ -6,3 +6,18 @@ internal actual fun filteredGlassShader(image: ImageBitmap): Shader =
     ImageShader(image, TileMode.Clamp, TileMode.Clamp)
 
 internal actual fun noteFirstGlassDraw(width: Int, height: Int) = Unit
+
+internal actual fun glassSceneEffect(rects: List<androidx.compose.ui.geometry.Rect>,density: Float): RenderEffect? {
+    val effect=org.jetbrains.skia.RuntimeEffect.makeForShader(glassSceneShader(rects.size).replace("return content.eval(q);", "half4 c=content.eval(q); return half4((min(c.rgb,half3(0.255,0.274,0.318))*0.6+c.rgb*0.4)*0.72,c.a);"))
+    val builder=org.jetbrains.skia.RuntimeShaderBuilder(effect)
+    builder.uniform("panes",rects.flatMap {listOf(it.left,it.top,it.right,it.bottom)}.toFloatArray())
+    builder.uniform("dp",density)
+    return org.jetbrains.skia.ImageFilter.makeRuntimeShader(builder,"content",org.jetbrains.skia.ImageFilter.makeBlur(4.725f*density,4.725f*density,org.jetbrains.skia.FilterTileMode.CLAMP)).asComposeRenderEffect()
+}
+
+internal actual fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassBackdrop(effect: RenderEffect): Boolean {
+    val canvas=drawContext.canvas.nativeCanvas
+    canvas.saveLayer(org.jetbrains.skia.Canvas.SaveLayerRec(backdrop=effect.skiaImageFilter))
+    canvas.restore()
+    return true
+}

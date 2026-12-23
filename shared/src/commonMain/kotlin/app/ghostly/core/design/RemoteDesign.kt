@@ -99,7 +99,7 @@ class RemoteDesign(private val store: FileStore, private val userAgent: String) 
         const val FILE = "design.json"
         const val DISMISSED = "banners.dismissed"
         val URLS = listOf(
-            "https://ghostlynex.fun/dl/design.json",
+            "https://ghostlyvpn.com/dl/design.json",
         )
     }
 }

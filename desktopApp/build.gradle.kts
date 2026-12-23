@@ -1,4 +1,4 @@
-﻿import java.net.URI
+import java.net.URI
 import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -192,7 +192,7 @@ if (hostOs == "linux") {
 }
 
 /** The one place to bump the desktop version (Windows/Linux use it as is, macOS as 1.x.y). */
-val ghostlyVersion = "0.3.80"
+val ghostlyVersion = "0.3.81"
 
 compose.desktop {
     application {

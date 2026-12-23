@@ -121,7 +121,7 @@ class GhostlyAccount(private val platform: PlatformInfo, private val userAgent: 
                 "notices" -> "#notices"
                 else -> "#cabinet"
             }
-            return "https://${GhostlyDomains.MAIN}/$anchor"
+            return "https://${GhostlyDomains.COM}/$anchor"
         }
     }
 }

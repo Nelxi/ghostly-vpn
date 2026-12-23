@@ -1,4 +1,4 @@
-﻿import java.net.URI
+import java.net.URI
 import java.security.MessageDigest
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -168,8 +168,8 @@ android {
         applicationId = "app.ghostly.vpn"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 112
-        versionName = "0.3.80"
+        versionCode = 113
+        versionName = "0.3.81"
     }
 
     signingConfigs {

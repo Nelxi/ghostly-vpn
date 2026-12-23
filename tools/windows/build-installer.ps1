@@ -1,4 +1,4 @@
-﻿# Builds build/release/Ghostly-Windows.exe (Inno Setup installer) and
+# Builds build/release/Ghostly-Windows.exe (Inno Setup installer) and
 # build/release/Ghostly-Windows-Portable.zip (unzip & run, data stays in the folder).
 # Use -ReuseAppImage to package an already tested :desktopApp:createDistributable image.
 param([string]$Iscc = "$env:ISCC", [switch]$ReuseAppImage)
@@ -34,7 +34,7 @@ Ghostly VPN $version — портативная версия
 папку можно носить на флешке. Сохранённые подписки зашифрованы ключом
 текущего пользователя Windows: на другом компьютере добавьте подписку заново.
 Новую версию скачивайте с сайта
-ghostlynex.fun или https://github.com/Nelxi/ghostly-vpn/releases
+ghostlyvpn.com или https://github.com/Nelxi/ghostly-vpn/releases
 "@
     $zip = "build\release\Ghostly-Windows-Portable.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }

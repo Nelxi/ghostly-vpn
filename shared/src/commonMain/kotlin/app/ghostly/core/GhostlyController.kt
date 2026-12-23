@@ -229,7 +229,7 @@ class GhostlyController(
 
     /** The site cabinet in the browser, signed in when the server allows it (for what the app does not show). */
     fun openAccountOnSite(section: String = "cabinet") {
-        val url = ghostlyProfile()?.url ?: return platform.openUrl("https://${app.ghostly.core.sub.GhostlyDomains.MAIN}/#cabinet")
+        val url = ghostlyProfile()?.url ?: return platform.openUrl("https://${app.ghostly.core.sub.GhostlyDomains.COM}/#cabinet")
         scope.launch(Dispatchers.IO) {
             val link = runCatching { account.cabinet(url, section, backend.appPort) }.getOrNull()
             platform.openUrl(link?.url ?: app.ghostly.core.account.GhostlyAccount.fallback(url, section))

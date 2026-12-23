@@ -253,7 +253,7 @@ private fun PasswordForm(controller: GhostlyController, register: Boolean, onReg
             Text(
                 tr("Открыть документы"), style = MaterialTheme.typography.labelMedium, color = Ghost.colors.accent,
                 modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(8.dp)).hoverSound()
-                    .clickable { controller.platform.openUrl("https://${app.ghostly.core.sub.GhostlyDomains.MAIN}/docs/oferta") }.padding(6.dp),
+                    .clickable { controller.platform.openUrl("https://${app.ghostly.core.sub.GhostlyDomains.COM}/docs/oferta") }.padding(6.dp),
             )
         }
     }

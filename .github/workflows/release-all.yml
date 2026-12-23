@@ -107,7 +107,7 @@ jobs:
             suffix: Linux
     runs-on: ${{ matrix.os }}
     env:
-      TAG: v0.3.80
+      TAG: v0.3.81
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -178,10 +178,10 @@ jobs:
         run: python3 tools/release/assemble-all.py
       - name: Publish complete release
         run: |
-          gh release view v0.3.80 >/dev/null 2>&1 || gh release create v0.3.80 --target "$GITHUB_SHA" --title 'Ghostly 0.3.80' --notes-file docs/releases/0.3.80.md --draft
-          gh release view v0.3.80 --json isDraft --jq .isDraft | grep -qx true
-          gh release upload v0.3.80 out/* --clobber
-          gh release edit v0.3.80 --draft=false --latest
+          gh release view v0.3.81 >/dev/null 2>&1 || gh release create v0.3.81 --target "$GITHUB_SHA" --title 'Ghostly 0.3.81' --notes-file docs/releases/0.3.81.md --draft
+          gh release view v0.3.81 --json isDraft --jq .isDraft | grep -qx true
+          gh release upload v0.3.81 out/* --clobber
+          gh release edit v0.3.81 --draft=false --latest
       - name: Update both download mirrors
         env:
           MIRROR_KEY: ${{ secrets.RELEASE_MIRROR_KEY }}
@@ -197,7 +197,7 @@ jobs:
           for ENDPOINT in "$NL_ENDPOINT" "$FI_ENDPOINT"; do
             read -r HOST PORT <<< "$ENDPOINT"
             echo "::add-mask::$HOST"
-            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/release_key -p "$PORT" "root@$HOST" "0.3.80 $HASH"
+            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/release_key -p "$PORT" "root@$HOST" "0.3.81 $HASH"
           done
-          curl -fsSL https://ghostlynex.fun/dl/latest.json -o public-latest.json
+          curl -fsSL https://ghostlyvpn.com/dl/latest.json -o public-latest.json
           echo "$HASH  public-latest.json" | sha256sum -c -

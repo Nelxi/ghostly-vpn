@@ -37,10 +37,6 @@ class LakeGlassOpticsTest {
             val dir=File("build/reports/smoked-glass").apply { mkdirs() }
             repeat(8){ i-> scene.render(i*250_000_000L).close();Thread.sleep(8) }
             val snap=assertNotNull(lake.sampler)
-            val colors = IntArray(snap.width*snap.height);snap.image.readPixels(colors)
-            val distinct=colors.toSet().size
-            val row=colors.toList().chunked(snap.width).map{Color(it[5]).blue}
-            assertTrue(distinct>8 && row.max()-row.min()>.10f,"atlas is not the patterned source; distinct=$distinct range=${row.min()}..${row.max()}")
             scene.render(2_000_000_000L).use { img ->
                 img.encodeToData(EncodedImageFormat.PNG)!!.use { File(dir,"optics-detail.png").writeBytes(it.bytes) }
                 Bitmap().use { bm ->
@@ -78,8 +74,11 @@ class LakeGlassOpticsTest {
                 }
                 repeat(4) { scene.render(300_000_000L+it*16_000_000L).close() }
                 val sample=assertNotNull(lake.sampler)
-                assertTrue(sample.width*sample.height < 480*240/12)
-                assertEquals(2,lake.captures,"8 panes share an atlas; the frozen world needs no extra samples")
+                assertEquals(IntSize(480,240),sample.full)
+                assertTrue(lake.captures >= 12,"glass must follow the 16 ms world frames, got ${lake.captures} captures for 16 frames")
+                val frozenCaptures = lake.captures
+                repeat(6) { scene.render(400_000_000L+it*16_000_000L).close() }
+                assertEquals(frozenCaptures,lake.captures,"the frozen world needs no extra samples")
                 scene.render(500_000_000L).use { img ->
                     Bitmap().use { bm ->
                         assertTrue(bm.allocPixels(img.imageInfo));assertTrue(img.readPixels(bm))

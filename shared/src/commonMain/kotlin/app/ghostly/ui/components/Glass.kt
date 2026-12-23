@@ -3,9 +3,6 @@ package app.ghostly.ui.components
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Vertices
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -126,8 +123,10 @@ private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: 
     val surface = smokedPlate(c.lit > .5f, depth)
     val hoverColour = lerp(Color.White, c.accent, .30f)
     val lake = LocalLakeGlass.current
+    val paneToken=remember { Any() }
+    androidx.compose.runtime.DisposableEffect(lake,paneToken) { onDispose { lake?.panes?.remove(paneToken) } }
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    onGloballyPositioned { coords = it }.clip(shape).drawWithCache {
+    onGloballyPositioned { coords = it; lake?.panes?.set(paneToken,GlassPane(it,shape)) }.clip(shape).drawWithCache {
         val width = size.width.coerceAtLeast(1f)
         val height = size.height.coerceAtLeast(1f)
         val end = Offset(width * .29f, height)
@@ -145,9 +144,6 @@ private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: 
         }
         val tint = Brush.linearGradient(0f to surface.top.copy(alpha=absorption+.06f),
             .50f to surface.body.copy(alpha=absorption), 1f to surface.foot.copy(alpha=absorption+.07f), end=end)
-        var cachedMesh: Vertices? = null
-        var lastPosition: OpticalPlacement? = null
-        var lastSize: androidx.compose.ui.unit.IntSize? = null
         val bevelStroke = Stroke(width = 3.8.dp.toPx())
         val outline = shape.createOutline(size, layoutDirection, this)
         // The existing shape clip removes the outer half; visible width remains one dp.
@@ -156,11 +152,7 @@ private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: 
             val sampled = lake?.sampler
             val pos = if(sampled != null) opticalPlacement(lake, coords) else null
             if (sampled != null && pos != null && size.width >= 2 && size.height >= 2) {
-                if (pos != lastPosition || lastSize != sampled.full || cachedMesh == null) {
-                    cachedMesh = lensMesh(size, density, pos, sampled)
-                    lastPosition = pos; lastSize = sampled.full
-                }
-                drawIntoCanvas { it.drawVertices(cachedMesh!!, BlendMode.Modulate, sampled.paint) }
+                // The shared NightScene glass pass already paints behind this pane.
                 if (!lake.reportedFirstDraw) {
                     lake.reportedFirstDraw = true; noteFirstGlassDraw(sampled.width, sampled.height)
                 }
