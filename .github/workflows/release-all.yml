@@ -76,7 +76,7 @@ jobs:
         run: ./gradlew :desktopApp:test --console=plain
       - name: Render real glass review screens
         timeout-minutes: 10
-        run: ./gradlew :desktopApp:shots -Ponly=glass-qa,desktop-home-notice -Psky=23:00 --console=plain
+        run: ./gradlew :desktopApp:shots "-Ponly=glass-qa,desktop-home-notice" -Psky=23:00 --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: glass-review-screens
