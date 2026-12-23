@@ -108,11 +108,13 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
                 tun = if (tun) MihomoIngress.Tun(if (hostOs == HostOs.MACOS) "utun199" else "Ghostly", settings.mtu) else null,
             )
             val plan = MihomoConfigBuilder.build(server, profile, settings, ingress, stored = stored)
+            val scoped = app.ghostly.core.mihomo.MihomoProbeChannels.prepare(plan.config, profile?.servers ?: listOf(server),
+                if (plan.links == null) null else MihomoConfigBuilder.LINKS_PROVIDER, profile)
             val dir = home
             copyGeoData(dir)
             plan.links?.let { File(dir, MihomoConfigBuilder.LINKS_FILE).writeText(it) }
             val file = File(dir, "config.yaml")
-            file.writeText(JsonX.encodeToString(JsonObject.serializer(), plan.config))
+            file.writeText(JsonX.encodeToString(JsonObject.serializer(), scoped.config))
 
             val p = try {
                 ProcessBuilder(exe.absolutePath, "-d", dir.absolutePath, "-f", file.absolutePath)
@@ -131,7 +133,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
                 }
             }.apply { isDaemon = true }.start()
 
-            val client = MihomoApi(controller, secret)
+            val client = MihomoApi(controller, secret, scoped)
             // Providers (and a first geo download) can take a moment; mihomo exits fast on a bad config.
             val deadline = System.currentTimeMillis() + 15_000
             var ready = false
@@ -252,43 +254,54 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
      * Clash-profile proxies: one throwaway core with just the proxies and a controller, then the
      * controller's delay test per proxy (mihomo measures through each proxy itself).
      */
-    override suspend fun pingProfile(servers: List<Server>, profile: Profile, url: String, onResult: (String, Long) -> Unit): Unit = withContext(Dispatchers.IO) {
+    override suspend fun pingProfile(servers: List<Server>, profile: Profile, settings: AppSettings, url: String, onResult: (String, Long) -> Unit): Unit = withContext(Dispatchers.IO) {
         val running = api?.takeIf { runningProfileId == profile.id && state.value is VpnState.Connected }
         if (running != null) {
-            measure(running, servers, url, onResult)
+            if (running.ownsProfile(profile)) measure(running, servers, url, onResult)
             return@withContext
         }
         if (!directProbesBypassTunnel) return@withContext
-        val proxies = servers.mapNotNull { it.mihomo }
-        if (!exe.isFile || proxies.isEmpty()) return@withContext
+        if (!exe.isFile) return@withContext
         val controller = DesktopXrayBackend.freePort()
         val secret = randomSecret()
-        val dir = File(home, "ping").apply { mkdirs() }
-        val cfg = buildJsonObject {
-            put("log-level", "silent")
-            put("unified-delay", true)
-            put("external-controller", "127.0.0.1:$controller")
-            put("secret", secret)
-            put("proxies", JsonArray(proxies))
-            put("rules", JsonArray(listOf(JsonPrimitive("MATCH,DIRECT"))))
-        }
-        val file = File(dir, "config.yaml").apply { writeText(JsonX.encodeToString(JsonObject.serializer(), cfg)) }
-        val p = ProcessBuilder(exe.absolutePath, "-d", dir.absolutePath, "-f", file.absolutePath)
-            .directory(dir).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
-            .also { WindowsJob.adopt(it) }
-        val client = MihomoApi(controller, secret)
+        val preview = app.ghostly.core.mihomo.MihomoProbeChannels.preview(profile, servers, settings, controller, secret) ?: return@withContext
+        val scoped = preview.channels
+        if (scoped.names.isEmpty()) return@withContext
+        val dir = java.nio.file.Files.createTempDirectory(home.toPath(), "ping-").toFile()
+        val file = File(dir, "config.yaml")
+        val linksFile = File(dir, MihomoConfigBuilder.LINKS_FILE)
+        var child: Process? = null
         try {
-            val deadline = System.currentTimeMillis() + 6000
-            var ready = false
-            while (System.currentTimeMillis() < deadline && p.isAlive) {
-                if (client.ready()) { ready = true; break }
-                delay(50)
+            // Share the packaged data without a download or a large new copy per simultaneous profile.
+            for ((from, to) in listOf("geoip.dat" to "GeoIP.dat", "geosite.dat" to "GeoSite.dat")) {
+                val source = File(xray.coreDir,from)
+                if (source.isFile) {
+                    val dest = File(dir,to)
+                    runCatching { java.nio.file.Files.createLink(dest.toPath(), source.toPath()) }.getOrElse { source.copyTo(dest) }
+                }
             }
-            if (!ready) return@withContext
-            measure(client, servers, url, onResult)
+            preview.links?.let { linksFile.writeText(it) }
+            file.writeText(JsonX.encodeToString(JsonObject.serializer(), scoped.config))
+            val p = ProcessBuilder(exe.absolutePath, "-d", dir.absolutePath, "-f", file.absolutePath)
+                .directory(dir).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+            child = p
+            WindowsJob.adopt(p)
+            val client = MihomoApi(controller, secret, scoped)
+            try {
+                val deadline = System.currentTimeMillis() + 6000
+                var ready = false
+                while (System.currentTimeMillis() < deadline && p.isAlive) {
+                    if (client.ready()) { ready = true; break }
+                    delay(50)
+                }
+                if (ready && directProbesBypassTunnel) measure(client, servers, url, onResult)
+            } finally { client.close() }
         } finally {
-            client.close()
-            p.destroyForcibly()
+            child?.destroyForcibly()
+            if (child?.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) != false) {
+                for (owned in listOf(file, linksFile, File(dir,"cache.db"), File(dir,"GeoIP.dat"), File(dir,"GeoSite.dat"))) owned.delete()
+                dir.delete()
+            }
         }
     }
 
@@ -296,7 +309,7 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
         kotlinx.coroutines.coroutineScope {
             val gate = Semaphore(12)
             servers.forEach { server ->
-                launch { gate.withPermit { onResult(server.id, client.delay(server.name, url, 6000)) } }
+                launch { gate.withPermit { onResult(server.id, client.delay(server, url)) } }
             }
         }
 

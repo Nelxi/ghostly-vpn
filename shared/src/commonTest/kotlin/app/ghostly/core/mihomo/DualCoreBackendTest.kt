@@ -38,7 +38,7 @@ class DualCoreBackendTest {
         override fun coreVersion(): String = "fake"
     }
 
-    private class FakeMihomo(initial: VpnState) : FakeCore(initial), MihomoCore {
+    private open class FakeMihomo(initial: VpnState) : FakeCore(initial), MihomoCore {
         override val api: MihomoApi? = null
         override suspend fun connect(server: Server, profile: Profile?, settings: AppSettings, stored: Map<String, String>) =
             connect(server, settings)
@@ -46,6 +46,22 @@ class DualCoreBackendTest {
     }
 
     private val link = Server(id = "s1", name = "🇳🇱 Vision", protocol = "vless", host = "nl.example", port = 443, link = "vless://x@nl.example:443")
+
+    @Test
+    fun idlePlainLinksAreMeasuredByTheSelectedMihomoRatherThanAnXrayThumbnail() = runTest {
+        val xray = object : FakeCore() {
+            override suspend fun ping(server: Server, url: String): Long = error("wrong engine")
+        }
+        val native = object : FakeMihomo(VpnState.Idle) {
+            override suspend fun pingProfile(servers: List<Server>, profile: Profile, settings: AppSettings, url: String, onResult: (String, Long) -> Unit) {
+                servers.forEach { onResult(it.id, 57L) }
+            }
+        }
+        val dual = DualCoreBackend(xray, native, backgroundScope)
+        dual.profileOf = { Profile("p","P",servers=listOf(link)) }
+        dual.settingsForPing = { AppSettings(core=CoreType.MIHOMO) }
+        assertEquals(57L,dual.ping(link,"https://probe.invalid/health"))
+    }
 
     @Test
     fun anOldFailureOfTheOtherCoreIsNotShownAsNew() = runTest {

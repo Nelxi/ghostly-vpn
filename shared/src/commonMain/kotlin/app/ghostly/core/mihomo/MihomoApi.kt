@@ -1,6 +1,14 @@
 package app.ghostly.core.mihomo
 
 import app.ghostly.core.JsonX
+import app.ghostly.core.model.Server
+import app.ghostly.core.model.Profile
+import app.ghostly.core.vpn.Probe
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.delete
@@ -44,8 +52,19 @@ data class ProxyGroupInfo(
     val selectable: Boolean get() = type.equals("Selector", ignoreCase = true)
 }
 
+/** A scoped measurement of the actual requested HTTP method and status, never a native HEAD estimate. */
+interface MihomoScopedProbe {
+    val names: Set<String>
+    val privateGroups: Set<String>
+    fun owns(server: Server): Boolean
+    fun ownsProfile(profile: Profile): Boolean
+    suspend fun measure(client: MihomoApi, name: String, url: String, method: String): Long
+}
+
 /** mihomo's REST controller (the same API Clash dashboards use), on loopback with a secret. */
-class MihomoApi(val port: Int, private val secret: String) {
+class MihomoApi(val port: Int, private val secret: String, private val scoped: MihomoScopedProbe? = null) {
+    private data class Reading(val url: String, val method: String, val delay: Long)
+    private val verified = MutableStateFlow<Map<String, Reading>>(emptyMap())
 
     private val client = HttpClient { expectSuccess = false }
 
@@ -74,14 +93,14 @@ class MihomoApi(val port: Int, private val secret: String) {
     suspend fun ready(): Boolean = version() != null
 
     /** Groups in config order (GLOBAL lists them that way), hidden ones and GLOBAL itself left out. */
-    suspend fun groups(includeGlobal: Boolean = false): List<ProxyGroupInfo> {
+    suspend fun groups(includeGlobal: Boolean = false, probeUrl: String? = null): List<ProxyGroupInfo> {
         // A refused or blocked request must not escape: callers run in plain launches (a crash, not an empty list).
         val body = runCatching { withTimeoutOrNull(4000) { client.get { endpoint("proxies") }.bodyAsText() } }
             .getOrNull() ?: return emptyList()
         val all = JsonX.parseToJsonElement(body).jsonObject["proxies"] as? JsonObject ?: return emptyList()
         fun delayOf(name: String): Int? {
-            val history = (all[name] as? JsonObject)?.get("history") as? JsonArray ?: return null
-            return (history.lastOrNull() as? JsonObject)?.get("delay")?.jsonPrimitive?.intOrNull
+            val reading = verified.value[name] ?: return null
+            return if (reading.url == probeUrl && reading.method == Probe.httpMethod) reading.delay.coerceAtLeast(0).toInt() else null
         }
         val groupTypes = setOf("selector", "urltest", "fallback", "loadbalance", "relay", "smart")
         fun isGroup(name: String) = ((all[name] as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull?.lowercase()) in groupTypes
@@ -91,6 +110,7 @@ class MihomoApi(val port: Int, private val secret: String) {
             val g = all[name] as? JsonObject ?: return@mapNotNull null
             if (g["hidden"]?.jsonPrimitive?.contentOrNull == "true") return@mapNotNull null
             val members = (g["all"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+                .filterNot { it in scoped?.privateGroups.orEmpty() }
             ProxyGroupInfo(
                 name = name,
                 type = g["type"]?.jsonPrimitive?.contentOrNull ?: "Selector",
@@ -112,26 +132,51 @@ class MihomoApi(val port: Int, private val secret: String) {
         r.status.isSuccess()
     }.getOrElse { log("select \"$group\" → \"$name\": ${it.message}"); false }
 
-    /** Tests every member of a group; mihomo stores the results, [groups] shows them afterwards. */
-    suspend fun testGroup(group: String, url: String, timeoutMs: Int = 5000): Map<String, Int> = runCatching {
-        val r = client.get { endpoint("group", group, "delay", query = mapOf("url" to url, "timeout" to "$timeoutMs")) }
-        JsonX.parseToJsonElement(r.bodyAsText()).jsonObject.mapNotNull { (k, v) -> v.jsonPrimitive.intOrNull?.let { k to it } }.toMap()
-    }.getOrDefault(emptyMap())
+    /** Native /delay and /group/delay use HEAD and can report positive milliseconds after HTTP 503.
+     * Only measurements from a known installed row are shown. Group requests never move user selectors. */
+    suspend fun testGroup(group: String, url: String): Map<String, Int> {
+        val scope = scoped ?: return emptyMap()
+        val defs = groups().associateBy { it.name }
+        val visited = mutableSetOf<String>()
+        val rows = mutableSetOf<String>()
+        fun walk(name: String) {
+            if (!visited.add(name)) return
+            val g = defs[name]
+            if (g == null) { if (name in scope.names) rows += name }
+            else g.members.forEach(::walk)
+        }
+        walk(group)
+        val method = Probe.httpMethod
+        // Bounded workers, including a large profile. The private core listeners are shared with individual pings.
+        rows.chunked(2).forEach { pair ->
+            coroutineScope { pair.forEach { name -> launch { measure(name, url, method) } } }
+        }
+        return rows.mapNotNull { name ->
+            val r = verified.value[name]
+            if (r != null && r.url == url && r.method == method) name to r.delay.coerceAtLeast(0).toInt() else null
+        }.toMap()
+    }
 
-    /** One proxy's delay through the core, ms; negative on failure. */
-    suspend fun delay(name: String, url: String, timeoutMs: Int = 5000): Long =
-        requestDelay("proxies", name, "delay", url = url, timeoutMs = timeoutMs)
+    fun ownsProfile(profile: Profile): Boolean = scoped?.ownsProfile(profile) == true
 
-    suspend fun providerDelay(provider: String, name: String, url: String, timeoutMs: Int = 5000): Long =
-        requestDelay("providers", "proxies", provider, name, "healthcheck", url = url, timeoutMs = timeoutMs)
+    /** A profile update can reuse a display name; reject results for configurations absent from this core. */
+    suspend fun delay(server: Server, url: String): Long {
+        if (scoped?.owns(server) != true) return Probe.UNAVAILABLE
+        return measure(server.name, url, Probe.httpMethod)
+    }
 
-    private suspend fun requestDelay(vararg path: String, url: String, timeoutMs: Int): Long = runCatching {
-        val query = mutableMapOf("url" to url, "timeout" to "$timeoutMs")
-        app.ghostly.core.vpn.Probe.expectedStatus(url)?.let { query["expected"] = it.toString() }
-        val r = client.get { endpoint(*path, query = query) }
-        if (!r.status.isSuccess()) return@runCatching -1L
-        JsonX.parseToJsonElement(r.bodyAsText()).jsonObject["delay"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 } ?: -1L
-    }.getOrDefault(-1L)
+    private suspend fun measure(name: String, url: String, method: String): Long {
+        val delay = try {
+            scoped?.measure(this, name, url, method) ?: Probe.UNAVAILABLE
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Probe.UNAVAILABLE
+        }
+        if (delay != Probe.UNAVAILABLE) verified.update { it + (name to Reading(url, method, delay)) }
+        else verified.update { it - name }
+        return delay
+    }
 
     /** Proxy names of a proxy-provider, in file order. */
     suspend fun providerProxies(provider: String): List<String> = runCatching {

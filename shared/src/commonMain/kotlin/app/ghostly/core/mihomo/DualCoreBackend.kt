@@ -17,8 +17,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 /** The platform's mihomo runner. Like [VpnBackend.connect], but it needs the whole profile (groups, other servers). */
 interface MihomoCore : VpnBackend {
@@ -29,8 +27,8 @@ interface MihomoCore : VpnBackend {
     suspend fun connect(server: Server, profile: Profile?, settings: AppSettings, stored: Map<String, String> = emptyMap())
 
     /** Real latency of Clash-profile proxies (they can't go through Xray); defaults to "unknown". */
-    suspend fun pingProfile(servers: List<Server>, profile: Profile, url: String, onResult: (String, Long) -> Unit) {
-        servers.forEach { onResult(it.id, -1) }
+    suspend fun pingProfile(servers: List<Server>, profile: Profile, settings: AppSettings, url: String, onResult: (String, Long) -> Unit) {
+        servers.forEach { onResult(it.id, app.ghostly.core.vpn.Probe.UNAVAILABLE) }
     }
 
     override suspend fun connect(server: Server, settings: AppSettings) = connect(server, null, settings)
@@ -49,6 +47,9 @@ class DualCoreBackend(
 
     /** Set by the controller: the profile a server belongs to. */
     var profileOf: (serverId: String) -> Profile? = { null }
+
+    /** The engine selected for a plain link even before the first core is started. */
+    var settingsForPing: () -> AppSettings = { AppSettings() }
 
     /** Set by the controller: the user's saved selector choices of a profile (group → member). */
     var picksOf: (profileId: String) -> Map<String, String> = { emptyMap() }
@@ -95,40 +96,26 @@ class DualCoreBackend(
 
     override suspend fun disconnect() = active.value.disconnect()
 
-    override suspend fun ping(server: Server, url: String): Long =
-        if (server.mihomo != null) -1 else xray.ping(server, url)
+    override suspend fun ping(server: Server, url: String): Long {
+        var result = app.ghostly.core.vpn.Probe.UNAVAILABLE
+        pingMany(listOf(server), url) { _, ms -> result = ms }
+        return result
+    }
 
-    /** Link and Xray servers are measured by Xray (fast, batched); Clash-profile proxies by mihomo. */
+    /** Test using the engine that would run this entry, even before connecting. Never wrap another TUN. */
     override suspend fun pingMany(servers: List<Server>, url: String, onResult: (serverId: String, ms: Long) -> Unit) {
         val running = active.value
         val session = running.state.value as? VpnState.Connected
         val runningProfile = session?.let { profileOf(it.serverId) }
-        val native = servers.filter { it.mihomo != null || (running === mihomo && session != null && it.link != null) }
+        val settings = settingsForPing()
+        val native = servers.filter { MihomoConfigBuilder.wants(it, profileOf(it.id), settings) }
         val rest = servers - native.toSet()
         kotlinx.coroutines.coroutineScope {
             if (rest.isNotEmpty() && directProbesBypassTunnel) launch { xray.pingMany(rest, url, onResult) }
             native.groupBy { profileOf(it.id) }.forEach { (profile, list) ->
                 if (profile == null) return@forEach
-                launch {
-                    if (profile.mihomo != null) {
-                        mihomo.pingProfile(list, profile, url, onResult)
-                    } else if (profile.id == runningProfile?.id) {
-                        val client = mihomo.api ?: return@launch
-                        val provider = MihomoConfigBuilder.LINKS_PROVIDER
-                        val names = client.providerProxies(provider)
-                        val links = MihomoConfigBuilder.orderedLinks(runningProfile.servers)
-                        if (links.size != names.size) return@launch
-                        val occurrences = names.groupingBy { it }.eachCount()
-                        val namesById = links.zip(names).filter { (server, name) ->
-                            server.name == name && occurrences[name] == 1
-                        }.associate { (server, name) -> server.id to name }
-                        val gate = Semaphore(8)
-                        list.forEach probe@{ server ->
-                            val name = namesById[server.id] ?: return@probe
-                            launch { gate.withPermit { onResult(server.id, client.providerDelay(provider, name, url)) } }
-                        }
-                    }
-                }
+                val installed = running === mihomo && runningProfile?.id == profile.id
+                if (installed || directProbesBypassTunnel) launch { mihomo.pingProfile(list, profile, settings, url, onResult) }
             }
         }
     }
