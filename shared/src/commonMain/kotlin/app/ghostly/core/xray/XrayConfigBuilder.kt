@@ -3,6 +3,7 @@ package app.ghostly.core.xray
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.DnsPreset
 import app.ghostly.core.model.ExtraProxy
+import app.ghostly.core.model.ExtraProxyMode
 import app.ghostly.core.model.ExtraProxyType
 import app.ghostly.core.model.RoutingMode
 import app.ghostly.core.model.Server
@@ -299,7 +300,7 @@ object XrayConfigBuilder {
             if (ingress.probePort > 0) add(ingress.probePort)
             if (ingress is Ingress.Proxy && ingress.osHttpPort > 0) add(ingress.osHttpPort)
         }.toMutableSet()
-        return settings.extraProxies.filter { it.ready && taken.add(it.port) }
+        return settings.extraProxies.filter { it.mode == ExtraProxyMode.MANUAL && it.ready && taken.add(it.port) }
     }
 
     private fun extraInbound(x: ExtraProxy, settings: AppSettings): JsonObject = buildJsonObject {
