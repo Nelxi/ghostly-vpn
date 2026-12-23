@@ -243,6 +243,10 @@ val shots: SourceSet by sourceSets.creating {
     runtimeClasspath += output + compileClasspath + sourceSets["main"].runtimeClasspath
 }
 dependencies { "shotsImplementation"(libs.kotlinx.coroutines.test) }
+// Desktop demo labels follow the packaged desktop version, but stay clearly marked as previews.
+tasks.withType<JavaExec>().matching { it.name in setOf("performancePreview", "shots", "accessoryPreview", "reel") }.configureEach {
+    systemProperty("ghostly.preview.desktopVersion", ghostlyVersion)
+}
 // ./gradlew :desktopApp:reel -Pmain=ReelSpikeKt  →  the desktop showcase reel (D:\ghostly-edit)
 tasks.register<JavaExec>("reel") {
     group = "verification"

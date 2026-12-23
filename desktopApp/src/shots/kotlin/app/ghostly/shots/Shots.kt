@@ -267,7 +267,9 @@ private class ShotPlatform(override val dataDir: String, override val demo: Stri
     override val osVersion = if (desktop) "11" else "16"
     override val deviceModel = if (desktop) "Desktop" else "Nothing A059"
     override val hwid = "shot-device-0001"
-    override val appVersion = "0.3.62-preview"
+    override val appVersion = if (desktop) {
+        System.getProperty("ghostly.preview.desktopVersion")?.let { "$it-preview" } ?: "preview"
+    } else "preview"
     override val updateAsset = if (desktop) "Ghostly-Windows.exe" else "Ghostly-Android.apk"
     override val isDesktop: Boolean get() = desktop
     override fun openUrl(url: String) {}
