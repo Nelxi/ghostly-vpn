@@ -1,5 +1,6 @@
 package app.ghostly.ui.screens
 
+import app.ghostly.ui.components.insetPlate
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
@@ -178,7 +179,9 @@ fun SettingsScreen(controller: GhostlyController, contentPadding: PaddingValues)
         transitionSpec = { app.ghostly.ui.travelSpec() },
     ) { p ->
         val back = { page = Page.MAIN }
-        androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (p == page)) {
+        androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (p == page),
+            app.ghostly.ui.components.LocalAmbientTime provides app.ghostly.ui.rememberTravelDecorClock(heading, p != page, controller.platform.isDesktop),
+        ) {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().travel(this@AnimatedContent, heading, leaving = p != page)) {
         when (p) {
             Page.MAIN -> MainSettings(controller, contentPadding) { page = it }
@@ -499,7 +502,7 @@ private fun DomainListEditor(title: String, value: List<String>, onChange: (List
             Text("${value.size}", style = MaterialTheme.typography.labelMedium, color = c.ink3)
         }
         Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.25f)).padding(12.dp)) {
+        Box(Modifier.fillMaxWidth().insetPlate(RoundedCornerShape(12.dp)).padding(12.dp)) {
             if (text.isEmpty()) Text(tr("пусто"), style = MaterialTheme.typography.bodySmall)
             BasicTextField(
                 text,
@@ -615,7 +618,7 @@ private fun DnsField(label: String, value: String, hint: String, onChange: (Stri
     Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = c.ink3)
         Spacer(Modifier.height(6.dp))
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.25f)).padding(12.dp)) {
+        Box(Modifier.fillMaxWidth().insetPlate(RoundedCornerShape(12.dp)).padding(12.dp)) {
             BasicTextField(
                 text, { t -> text = t; onChange(t.trim()) }, singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink, fontFamily = FontFamily.Monospace),
@@ -681,7 +684,7 @@ private fun AppsPage(controller: GhostlyController, contentPadding: PaddingValue
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(6.dp, 10.dp),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(Ghost.colors.surface3).border(1.dp, Ghost.colors.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.weight(1f).height(44.dp).insetPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) Text(tr("Поиск приложений"), style = MaterialTheme.typography.bodyMedium, color = c.ink3)
                         BasicTextField(query, { query = it }, singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink), cursorBrush = SolidColor(c.accent), modifier = Modifier.fillMaxWidth())
                     }
@@ -863,8 +866,7 @@ internal fun PortField(label: String, value: Int, modifier: Modifier, onChange: 
     var text by remember(value) { mutableStateOf(value.toString()) }
     val valid = text.toIntOrNull()?.let { it in 1024..65535 } == true
     Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = 0.22f))
-            .border(1.dp, if (valid) c.line else c.bad.copy(alpha = 0.6f), RoundedCornerShape(16.dp)).padding(12.dp),
+        modifier.insetPlate(RoundedCornerShape(16.dp), if (valid) null else c.bad.copy(alpha = .6f)).padding(12.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = c.ink3)
         BasicTextField(
@@ -888,8 +890,7 @@ internal fun CredentialField(label: String, value: String, controller: GhostlyCo
     var text by remember(value) { mutableStateOf(value) }
     var shown by remember { mutableStateOf(!secret) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = 0.22f))
-            .border(1.dp, c.line, RoundedCornerShape(16.dp)).padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+        Modifier.fillMaxWidth().insetPlate(RoundedCornerShape(16.dp)).padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {

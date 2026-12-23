@@ -1,9 +1,14 @@
 package app.ghostly.ui.screens
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.structuralEqualityPolicy
+import app.ghostly.core.mihomo.ProxyGroupInfo
 import app.ghostly.core.model.Ping
 import app.ghostly.core.model.Server
 import app.ghostly.ui.ServerSection
 import app.ghostly.ui.countryFlag
+import app.ghostly.ui.matchesQuery
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -51,5 +56,44 @@ internal fun List<Server>.countryBlocks(grouped: Boolean): List<ServerBlock> {
             if (pools.regular.isNotEmpty()) add(ServerBlock(flag?.let { ServerSection(it, false) }, pools.regular))
             if (pools.lte.isNotEmpty()) add(ServerBlock(flag?.let { ServerSection(it, true) }, pools.lte))
         }
+    }
+}
+
+internal enum class Sort { LIST, PING, NAME }
+
+internal fun List<Server>.displayOrder(sort: Sort, pings: () -> Map<String, Ping>): List<Server> =
+    if (size < 2) this else when (sort) {
+        Sort.LIST -> this
+        Sort.NAME -> orderedByName()
+        Sort.PING -> orderedByPing(pings())
+    }
+
+/** A per-provider lazy projection. Opening groups and incoming measurements do not reparse names.
+ * Reads inside derivedStateOf still observe translated search terms and the active sort. */
+internal class ProfileRowProjection(
+    servers: List<Server>, private val groupSource: () -> List<ProxyGroupInfo>, query: () -> String,
+    sort: () -> Sort, pings: () -> Map<String, Ping>,
+) {
+    private val split by lazy { servers.partition { it.isPublicReserve } }
+    val groups get() = groupSource()
+    private val reserveNames by lazy { split.first.map { it.name }.toSet() }
+    // A changed delay or current selection affects a group row, not which server names it contains.
+    private val memberNames by derivedStateOf(structuralEqualityPolicy()) { groups.flatMap { it.members }.toSet() }
+    val visibleGroups by derivedStateOf { groups.withoutReserveRows(reserveNames) }
+    private val matches by derivedStateOf {
+        val q = query()
+        val hidden = if (q.isBlank()) memberNames else emptySet()
+        split.second.filter { it.matchesQuery(q) && it.name !in hidden }
+    }
+    private val reserveMatches by derivedStateOf {
+        val q = query()
+        split.first.filter { it.matchesQuery(q) }
+    }
+    val blocks by derivedStateOf {
+        val order = sort()
+        matches.displayOrder(order, pings).countryBlocks(grouped = order != Sort.PING)
+    }
+    val reserveCountries by derivedStateOf {
+        reserveMatches.displayOrder(sort(), pings).groupBy { it.countryFlag() }
     }
 }

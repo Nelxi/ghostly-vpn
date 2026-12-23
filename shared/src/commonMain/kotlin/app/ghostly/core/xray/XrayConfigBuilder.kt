@@ -3,6 +3,7 @@ package app.ghostly.core.xray
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.DnsPreset
 import app.ghostly.core.model.ExtraProxy
+import app.ghostly.core.model.ExtraProxyMode
 import app.ghostly.core.model.ExtraProxyType
 import app.ghostly.core.model.RoutingMode
 import app.ghostly.core.model.Server
@@ -99,9 +100,15 @@ object XrayConfigBuilder {
         outbounds = applyMux(outbounds, settings)
         outbounds = applyFragment(outbounds, settings)
         outbounds = applyFastOpen(outbounds, settings)
+        val providerRouting = cfg["routing"] as? JsonObject
+        val forced = if (settings.proxyDomains.isNotEmpty() ||
+            (settings.splitMode == SplitMode.ONLY_SELECTED && desktopProcesses(settings).isNotEmpty())) {
+            forcedTunnelTargets(providerRouting, outbounds, PING_PROTOCOLS)
+        } else null
+        forced?.extraBlock?.let { outbounds = outbounds + it }
         cfg["outbounds"] = JsonArray(outbounds)
 
-        val routes = routing(cfg["routing"] as? JsonObject, settings, fromProvider = server.config != null, extras = extras)
+        val routes = routing(providerRouting, settings, fromProvider = server.config != null, extras = extras, forced = forced)
         val probeRoute = if (ingress.probePort > 0) probeRule(server, routes, outbounds) else null
         if (probeRoute != null) {
             val probeInbound = pingInbound(ingress.probePort, PROBE_IN)
@@ -113,12 +120,11 @@ object XrayConfigBuilder {
         cfg["dns"] = dns(cfg["dns"] as? JsonObject, settings)
 
         cfg["stats"] = JsonObject(emptyMap())
-        cfg["policy"] = buildJsonObject {
-            putJsonObject("system") {
-                put("statsOutboundUplink", true)
-                put("statsOutboundDownlink", true)
-            }
-        }
+        val policy = (cfg["policy"] as? JsonObject).orEmpty()
+        val system = (policy["system"] as? JsonObject).orEmpty()
+        cfg["policy"] = JsonObject(policy + ("system" to JsonObject(system + mapOf(
+            "statsOutboundUplink" to JsonPrimitive(true), "statsOutboundDownlink" to JsonPrimitive(true),
+        ))))
         return JsonObject(cfg)
     }
 
@@ -162,6 +168,11 @@ object XrayConfigBuilder {
         return proxies.firstOrNull { tag(it) == PROXY } ?: proxies.singleOrNull()
     }
 
+    /** Only the builder-generated, route-pinned listener counts. Allocating a free port is not a probe. */
+    fun installedProbePort(config: JsonObject): Int? =
+        (config["inbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+            ?.singleOrNull { tag(it) == PROBE_IN }?.get("port")?.jsonPrimitive?.content?.toIntOrNull()
+
     private fun probeRule(server: Server, routes: JsonObject, outbounds: List<JsonObject>): JsonObject? {
         val routingKey: String
         val target: String
@@ -169,18 +180,28 @@ object XrayConfigBuilder {
             routingKey = "balancerTag"
             val original = server.config?.get("routing") as? JsonObject
             val rules = (original?.get("rules") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            target = rules.lastOrNull { it.keys.all { key -> key in setOf("type", "network", "balancerTag") } }
-                ?.get(routingKey)?.jsonPrimitive?.contentOrNull ?: return null
+            if (original?.keys?.any { it.equals("script", true) } == true) return null
+            // Same first general TCP rule as disconnected Auto preview; a later UDP/compatibility
+            // hint is not the selected group. Never turn a group result into per-member coverage.
+            target = firstGeneralNetworkRule(rules, "tcp")?.get(routingKey)?.jsonPrimitive?.contentOrNull ?: return null
             val balancers = (routes["balancers"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            val balancer = balancers.firstOrNull { tag(it) == target } ?: return null
-            val selectors = (balancer["selector"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
-            val fallback = balancer["fallbackTag"]?.jsonPrimitive?.contentOrNull
+            val balancer = balancers.singleOrNull { tag(it) == target } ?: return null
+            val selectors = (balancer["selector"] as? JsonArray)?.map {
+                (it as? JsonPrimitive)?.takeIf { p -> p.isString && p.content.isNotBlank() }?.content ?: return null
+            } ?: return null
             val members = outbounds.filter { outbound ->
                 val name = tag(outbound) ?: return@filter false
-                name == fallback || selectors.any { name.startsWith(it) }
+                selectors.any { name.startsWith(it) }
             }
-            if (selectors.isEmpty() || members.isEmpty() ||
-                members.any { it["protocol"]?.jsonPrimitive?.contentOrNull !in PING_PROTOCOLS }) return null
+            if (members.isEmpty() || members.any { it["protocol"]?.jsonPrimitive?.contentOrNull !in PING_PROTOCOLS }) return null
+            val fallback = if ("fallbackTag" in balancer) {
+                val name = (balancer["fallbackTag"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+                outbounds.singleOrNull { tag(it) == name } ?: return null
+            } else outbounds.firstOrNull() ?: return null
+            // Re-entered loopbacks may be intercepted by ordinary split/direct rules. Without a
+            // proven private fallback chain, report unavailable. A terminal blackhole fails closed.
+            val fp = fallback["protocol"]?.jsonPrimitive?.contentOrNull
+            if (fp != "blackhole" && fp !in PING_PROTOCOLS) return null
         } else {
             routingKey = "outboundTag"
             target = pingOutbound(outbounds.filterNot { tag(it)?.startsWith("xp-") == true })?.let(::tag) ?: return null
@@ -299,7 +320,7 @@ object XrayConfigBuilder {
             if (ingress.probePort > 0) add(ingress.probePort)
             if (ingress is Ingress.Proxy && ingress.osHttpPort > 0) add(ingress.osHttpPort)
         }.toMutableSet()
-        return settings.extraProxies.filter { it.ready && taken.add(it.port) }
+        return settings.extraProxies.filter { it.mode == ExtraProxyMode.MANUAL && it.ready && taken.add(it.port) }
     }
 
     private fun extraInbound(x: ExtraProxy, settings: AppSettings): JsonObject = buildJsonObject {
@@ -417,7 +438,15 @@ object XrayConfigBuilder {
         }
     }
 
-    private fun routing(original: JsonObject?, settings: AppSettings, fromProvider: Boolean, extras: List<ExtraProxy> = emptyList()): JsonObject {
+    private fun desktopProcesses(settings: AppSettings) = settings.splitApps.mapNotNull { app ->
+        when {
+            app in settings.customAppPaths -> app.replace('\\', '/')
+            app.endsWith(".exe", ignoreCase = true) || !app.contains(".") -> app
+            else -> null
+        }
+    }
+
+    private fun routing(original: JsonObject?, settings: AppSettings, fromProvider: Boolean, extras: List<ExtraProxy>, forced: ForcedTunnelTargets?): JsonObject {
         val src = original ?: buildJsonObject { }
         var rules = (src["rules"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 
@@ -430,19 +459,15 @@ object XrayConfigBuilder {
         }
 
         val userRules = buildList {
-            val catchAll = rules.lastOrNull { it["domain"] == null && it["ip"] == null && it["port"] == null }
-            val target = catchAll?.filterKeys { it == "outboundTag" || it == "balancerTag" }?.takeIf { it.isNotEmpty() } ?: mapOf("outboundTag" to JsonPrimitive(PROXY))
-            val procApps = settings.splitApps.mapNotNull { app ->
-                when {
-                    app in settings.customAppPaths -> app.replace('\\', '/')
-                    app.endsWith(".exe", ignoreCase = true) || !app.contains(".") -> app
-                    else -> null
-                }
+            fun force(key: String, values: List<String>) {
+                val fields = mapOf("type" to JsonPrimitive("field"), key to JsonArray(values.map(::JsonPrimitive)))
+                checkNotNull(forced).targets.forEach { target -> add(JsonObject(fields + target)) }
             }
+            val procApps = desktopProcesses(settings)
             if (procApps.isNotEmpty()) {
                 when (settings.splitMode) {
                     SplitMode.ONLY_SELECTED -> {
-                        add(JsonObject(mapOf("type" to JsonPrimitive("field"), "process" to JsonArray(procApps.map { JsonPrimitive(it) })) + target))
+                        force("process", procApps)
                         add(buildJsonObject { put("type", "field"); put("network", "tcp,udp"); put("outboundTag", DIRECT) })
                     }
                     SplitMode.BYPASS_SELECTED -> {
@@ -462,11 +487,7 @@ object XrayConfigBuilder {
             })
             if (settings.directDomains.isNotEmpty()) add(rule(domain = settings.directDomains.map(::domainRule), outbound = DIRECT))
             if (settings.proxyDomains.isNotEmpty()) {
-                // Forced proxy: reuse whatever the catch-all rule points at (a balancer or "proxy").
-                val catchAll = rules.lastOrNull { it["domain"] == null && it["ip"] == null && it["port"] == null }
-                val target = catchAll?.filterKeys { it == "outboundTag" || it == "balancerTag" }
-                    ?.takeIf { it.isNotEmpty() } ?: mapOf("outboundTag" to JsonPrimitive(PROXY))
-                add(JsonObject(mapOf("type" to JsonPrimitive("field"), "domain" to JsonArray(settings.proxyDomains.map { JsonPrimitive(domainRule(it)) })) + target))
+                force("domain", settings.proxyDomains.map(::domainRule))
             }
         }
         // DNS hijack must stay first so port-53 packets never reach other rules.

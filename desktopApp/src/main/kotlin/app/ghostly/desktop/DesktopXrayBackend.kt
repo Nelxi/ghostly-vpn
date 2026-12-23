@@ -59,7 +59,9 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
     private val _traffic = MutableStateFlow(Traffic())
     override val traffic: StateFlow<Traffic> = _traffic.asStateFlow()
 
-    private var process: Process? = null
+    private val extras = ExtraSocksManager()
+    override val extraSocks: app.ghostly.core.vpn.ExtraSocksControl get() = extras
+    @Volatile private var process: Process? = null
     private var statsJob: Job? = null
     private var proxyEnabled = false
     private var apiPort = 0
@@ -123,22 +125,35 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
             // the previous session may still be closing, and a port picked a moment ago may be taken —
             // both end the first start with an error that is gone half a second later.
             var appPort0 = 0
-            var probePort0 = 0
+            var installedProbe: Int? = null
             var osPort = 0
             var p: Process? = null
             var failure = tr("Ядро не запустилось")
+            var installed: ExtraSocksManager.Plan? = null
+            var omitCandidates = false
             for (attempt in 1..START_TRIES) {
-                appPort0 = freePort()
-                osPort = if (settings.desktopMode == DesktopMode.SYSTEM_PROXY) freePort() else 0
-                apiPort = generateSequence { freePort() }.first { it != appPort0 && it != osPort }
-                probePort0 = generateSequence { freePort() }.first { it != appPort0 && it != osPort && it != apiPort }
+                // Never let an ephemeral main/system/API listener occupy a configured stable proxy port.
+                val reserved = settings.extraProxies.filter { it.enabled }.map { it.port }.toMutableSet()
+                reserved += listOf(proxy.socksPort, proxy.httpPort)
+                fun uniquePort() = generateSequence { freePort() }.first { reserved.add(it) }
+                appPort0 = uniquePort()
+                osPort = if (settings.desktopMode == DesktopMode.SYSTEM_PROXY) uniquePort() else 0
+                apiPort = uniquePort()
+                val probePort0 = uniquePort()
                 val ingress = if (tun) Ingress.TunSystem(settings.mtu, if (hostOs == HostOs.MACOS) "utun99" else TUN_NAME, proxy, appPort0, probePort0)
                 else Ingress.Proxy(proxy, osPort, appPort0, probePort0)
 
-                val config = withStatsApi(DohResolver.pin(XrayConfigBuilder.build(server, settings, ingress)), apiPort)
+                val base = withStatsApi(XrayConfigBuilder.build(server, settings, ingress), apiPort)
+                val plan = extras.prepare(base, settings, disabled = omitCandidates)
+                val effective = plan?.config ?: base
+                installedProbe = XrayConfigBuilder.installedProbePort(effective)
                 val started = try {
-                    startCore(config)
+                    startCore(DohResolver.pin(effective))
+                } catch (e: CancellationException) {
+                    plan?.close()
+                    throw e
                 } catch (e: Exception) {
+                    plan?.close()
                     _state.value = VpnState.Failed(tr("Не удалось запустить ядро: {0}", e.message))
                     return@withContext
                 }
@@ -147,7 +162,7 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
                 synchronized(log) { if (attempt == 1) log.clear() else log.addLast("[app] start attempt $attempt") }
                 Thread {
                     started.inputStream.bufferedReader().forEachLine { line ->
-                        synchronized(log) { log.addLast(line); while (log.size > 2000) log.removeFirst() }
+                        synchronized(log) { log.addLast(plan?.redact(line) ?: line); while (log.size > 2000) log.removeFirst() }
                     }
                 }.apply { isDaemon = true }.start()
 
@@ -156,14 +171,19 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
                 val ready = waitForPort(appPort0, if (tun) 15_000 else 6_000) { started.isAlive }
                 if (started.isAlive && ready) {
                     p = started
+                    installed = plan
                     break
                 }
+                plan?.close()
                 if (started.isAlive) started.destroyForcibly()
                 started.waitFor(2, TimeUnit.SECONDS)
                 process = null
                 val tail = synchronized(log) { log.takeLast(6) }
                 failure = app.ghostly.core.vpn.CoreErrors.describe(tail, tun)
-                if (!app.ghostly.core.vpn.CoreErrors.transient(tail) || attempt == START_TRIES) break
+                // An unsupported candidate must not prevent the primary VPN from starting.
+                if (plan?.hasRoutes == true && !omitCandidates && !started.isAlive && attempt < START_TRIES) {
+                    omitCandidates = true
+                } else if (!app.ghostly.core.vpn.CoreErrors.transient(tail) || attempt == START_TRIES) break
                 if (tun) clearLeftoverTun(force = true)
                 delay(600L * attempt)
             }
@@ -176,8 +196,9 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
                 runCatching { SystemProxy.enable(osPort) }
                 proxyEnabled = true
             }
+            extras.start(installed, p)
             appPort = appPort0
-            probePort = probePort0
+            probePort = installedProbe
             _state.value = VpnState.Connected(System.currentTimeMillis(), server.id)
             startStats(p)
         }
@@ -211,6 +232,7 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
     }
 
     private fun stopBlocking() {
+        extras.close()
         appPort = null
         probePort = null
         statsJob?.cancel()
@@ -284,8 +306,11 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
                 delay(1000)
                 if (!p.isAlive) {
                     val tail = synchronized(log) { log.takeLast(6) }
-                    stopBlocking()
-                    _state.value = VpnState.Failed(tr("Ядро остановилось: ") + app.ghostly.core.vpn.CoreErrors.describe(tail, tunMode))
+                    lock.withLock {
+                        if (process !== p) return@launch
+                        stopBlocking()
+                        _state.value = VpnState.Failed(tr("Ядро остановилось: ") + app.ghostly.core.vpn.CoreErrors.describe(tail, tunMode))
+                    }
                     break
                 }
                 val out = runCatching {
@@ -443,14 +468,19 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
     override val directProbesBypassTunnel: Boolean get() = !tunMode || state.value is VpnState.Idle || state.value is VpnState.Failed
 
     override suspend fun pingRunning(server: Server, url: String): Long = withContext(Dispatchers.IO) {
-        val session = state.value as? VpnState.Connected
-        val port = probePort
-        if (session?.serverId != server.id || port == null) -1L else measure(port, url)
+        pinnedDelay(server.id, url)
     }
 
     override suspend fun healthCheck(url: String): Long = withContext(Dispatchers.IO) {
-        val port = appPort ?: return@withContext -1L
-        measure(port, url)
+        pinnedDelay(null, url)
+    }
+
+    private fun pinnedDelay(serverId: String?, url: String): Long {
+        val session = state.value as? VpnState.Connected ?: return Probe.UNAVAILABLE
+        if (serverId != null && session.serverId != serverId) return Probe.UNAVAILABLE
+        val port = probePort ?: return Probe.UNAVAILABLE // provider cannot be pinned; appPort may go DIRECT
+        val result = measure(port, url)
+        return if (state.value === session && probePort == port) result else Probe.UNAVAILABLE
     }
 
     /** Round-trip of the tunnel through a local SOCKS port, setup excluded (see [app.ghostly.core.vpn.UnifiedDelay]). */

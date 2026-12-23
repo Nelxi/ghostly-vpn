@@ -33,6 +33,9 @@ data class Traffic(
 
 /** Platform part: owns the tunnel and the core. Implemented by Android VpnService, desktop process, iOS NE. */
 interface VpnBackend {
+    /** Optional Windows Xray extra-proxy data plane. Never points to a different core. */
+    val extraSocks: ExtraSocksControl? get() = null
+
     val state: StateFlow<VpnState>
     val traffic: StateFlow<Traffic>
 

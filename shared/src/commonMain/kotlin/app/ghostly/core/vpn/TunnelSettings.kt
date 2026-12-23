@@ -1,6 +1,7 @@
 package app.ghostly.core.vpn
 
 import app.ghostly.core.model.AppSettings
+import app.ghostly.core.model.ExtraProxyMode
 import app.ghostly.core.model.PingMethod
 import app.ghostly.core.model.SplitMode
 
@@ -17,7 +18,11 @@ fun AppSettings.tunnelSettings(): AppSettings = copy(
     customAppPaths = if (splitMode == SplitMode.OFF) emptySet() else customAppPaths.intersect(splitApps),
     splitApps = if (splitMode == SplitMode.OFF) emptySet() else splitApps,
     proxyUser = if (proxyAuth) proxyUser else "", proxyPass = if (proxyAuth) proxyPass else "",
-    extraProxies = extraProxies.filter { it.ready }.map {
-        it.copy(profileId = null, serverName = null, user = if (it.auth) it.user else "", pass = if (it.auth) it.pass else "")
+    extraProxies = extraProxies.filter { it.ready || (it.enabled && it.mode == ExtraProxyMode.FAILOVER) }.map {
+        // A runtime winner (and a subscription refresh) must never be treated as a reconnect request.
+        if (it.mode == ExtraProxyMode.FAILOVER) it.copy(
+            outbound = null, autoCandidates = emptyList(), serverName = null,
+            user = if (it.auth) it.user else "", pass = if (it.auth) it.pass else "",
+        ) else it.copy(profileId = null, serverName = null, user = if (it.auth) it.user else "", pass = if (it.auth) it.pass else "")
     },
 )

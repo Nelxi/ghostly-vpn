@@ -91,7 +91,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.tan
 import kotlin.random.Random
 
 /*
@@ -556,6 +555,9 @@ private val WAVELETS: List<FloatArray> = Random(29).let { r ->
     List(34) { floatArrayOf(r.nextFloat(), r.nextFloat() * 1.4f, 0.6f + r.nextFloat() * 0.8f, r.nextFloat()) }
 }
 
+// These seeded shapes never change; only their camera, light and motion do.
+private val seedShape = SceneSeedShape(GLITTER, WAVELETS, MOON_RAYS)
+
 /** Reeds in the near corners: side (−1 left, 1 right), x from the edge (dp), height (dp), lean, phase, kind (0 stalk, 1 blade, 2 cattail). */
 private val REEDS: List<FloatArray> = Random(53).let { r ->
     List(22) { i ->
@@ -675,6 +677,27 @@ private class AuroraBuffer {
     }
 }
 
+/** The island outlines depend only on camera geometry, not time, lighting, or weather. */
+internal class IslandGeometryStamp {
+    private var width = Float.NaN
+    private var horizon = Float.NaN
+    private var yaw = Float.NaN
+    private var zoom = Float.NaN
+    private var skyHeight = Float.NaN
+
+    fun changed(width: Float, horizon: Float, yaw: Float, zoom: Float, skyHeight: Float): Boolean {
+        if (this.width == width && this.horizon == horizon && this.yaw == yaw &&
+            this.zoom == zoom && this.skyHeight == skyHeight
+        ) return false
+        this.width = width
+        this.horizon = horizon
+        this.yaw = yaw
+        this.zoom = zoom
+        this.skyHeight = skyHeight
+        return true
+    }
+}
+
 // ============================================================================ the scene
 
 /**
@@ -695,6 +718,7 @@ fun NightScene(
     val crystal = remember { snowCrystal(96) }
     val stage = app.ghostly.ui.stage.LocalStage.current
     val time = LocalAmbientTime.current
+    val glassBackdrop = LocalLakeGlass.current ?: remember { LakeGlass() }
     val palette = remember(c.accent) { NightPalette(c.accent) }
     val rig = night.rig
     val scope = rememberCoroutineScope()
@@ -753,6 +777,9 @@ fun NightScene(
 
     var origin by remember { mutableStateOf(Offset.Zero) }
     val buffer = remember { AuroraBuffer() }
+    val skyStamp = remember { SkyPlateStamp() }
+    val hazePlate = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val nebulaPlate = androidx.compose.ui.graphics.rememberGraphicsLayer()
     // Keep the small aurora surface on the renderer: no software bitmap painting, texture uploads or
     // fresh native bitmaps for every pixel of a camera/resize animation. Compose owns their lifetime.
     val auroraLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
@@ -764,6 +791,7 @@ fun NightScene(
     val mirrorLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val ghostRec = remember { LongArray(2) { Long.MIN_VALUE } } // [time, size]
     val isles = remember { arrayOf(Path(), Path(), Path(), Path()) }
+    val islandGeometry = remember { IslandGeometryStamp() }
     // The real local time: sampled now and then, carried forward by the ambient clock in between.
     val skyClock = remember { LongArray(2) { Long.MIN_VALUE } } // [ambient ms at sample, wall-clock ms]
     val birdPath = remember { Path() }
@@ -789,7 +817,7 @@ fun NightScene(
             },
     ) {
         // Its own layer: the scene ticks every frame, the interface above it is not redrawn for that.
-        Canvas(
+        LakeSceneCanvas(
             Modifier.fillMaxSize().graphicsLayer {
                 val p = if (cam.pending) 0f else move.value
                 if (p >= 1f || reduce) return@graphicsLayer
@@ -801,7 +829,7 @@ fun NightScene(
                 scaleX = z; scaleY = z
                 val blur = 5.dp.toPx() * bump * (1f - k)
                 renderEffect = if (blur > 0.5f) androidx.compose.ui.graphics.BlurEffect(blur, blur, androidx.compose.ui.graphics.TileMode.Clamp) else null
-            },
+            }, glassBackdrop, time,
         ) {
             val now = time.value
             val w = size.width
@@ -1017,21 +1045,23 @@ fun NightScene(
                 val haze = lerp(Color(0xFFC9D2E8), palette.halo, e)
                 val bandX = cx - yaw * w * 0.10f - par.x * 6.dp.toPx()
                 val bandY = sy(0.56f)
+                val len = w * 2.6f
+                val thick = 150.dp.toPx() * (0.8f + 0.2f * zoom)
+                val plateMode = skyStamp.mode(
+                    stable = !moving && !cam.chase, width = w, height = h, horizon = hz, sky = skyH,
+                    yaw = yaw, zoom = zoom, par = par.x, energy = e, stars = starK, density = density,
+                    palette = palette, direction = layoutDirection,
+                )
+                val plateSize = IntSize(ceil(w).toInt(), ceil(hz).toInt())
+                drawSkyPlate(hazePlate, plateMode, plateSize) {
+                    withTransform({ translate(bandX, bandY); rotate(-26f, Offset.Zero) }) {
+                        drawMilkyHaze(len, thick, haze, e, starK)
+                    }
+                }
                 withTransform({
                     translate(bandX, bandY)
                     rotate(-26f, Offset.Zero)
                 }) {
-                    val len = w * 2.6f
-                    val thick = 150.dp.toPx() * (0.8f + 0.2f * zoom)
-                    drawRect(
-                        Brush.verticalGradient(0f to Color.Transparent, 0.5f to haze.copy(alpha = (0.07f + 0.05f * e) * starK), 1f to Color.Transparent, startY = -thick, endY = thick),
-                        topLeft = Offset(-len / 2f, -thick), size = Size(len, thick * 2f),
-                    )
-                    val core = thick * 0.34f
-                    drawRect(
-                        Brush.verticalGradient(0f to Color.Transparent, 0.5f to haze.copy(alpha = (0.06f + 0.05f * e) * starK), 1f to Color.Transparent, startY = -core, endY = core),
-                        topLeft = Offset(-len / 2f, -core), size = Size(len, core * 2f),
-                    )
                     MILKY.forEach { m ->
                         val x = (m[0] - 0.5f) * len
                         if (x * 0.9f < -w * 1.5f || x > w * 1.5f) return@forEach
@@ -1039,17 +1069,19 @@ fun NightScene(
                         drawCircle(Color.White.copy(alpha = ((0.10f + 0.30f * m[2]) * tw * (0.7f + 0.3f * e) * starK).coerceIn(0f, 0.9f)), (0.35f + 0.55f * m[2]).dp.toPx(), Offset(x, m[1] * thick * 0.9f))
                     }
                 }
-                fun nebula(xw: Float, f: Float, rDp: Float, c: Color, a: Float) {
-                    val x = sx(xw, DEPTH_MOON)
-                    val y = sy(f)
-                    val r = rDp.dp.toPx() * zoom
-                    if (x < -r || x > w + r) return
-                    drawCircle(Brush.radialGradient(listOf(c.copy(alpha = a * starK), Color.Transparent), Offset(x, y), r), r, Offset(x, y))
+                drawSkyPlate(nebulaPlate, plateMode, plateSize) {
+                    fun nebula(xw: Float, f: Float, rDp: Float, c: Color, a: Float) {
+                        val x = sx(xw, DEPTH_MOON)
+                        val y = sy(f)
+                        val radius = rDp.dp.toPx() * zoom
+                        if (x < -radius || x > w + radius) return
+                        drawSkyNebula(x, y, radius, c, a * starK)
+                    }
+                    nebula(0.20f, 0.70f, 200f, lerp(Color(0xFFAEB8D6), palette.halo, e), 0.035f + 0.075f * e)
+                    nebula(0.92f, 0.42f, 170f, lerp(Color(0xFFB9B2D6), hsv(palette.hue - 55f, 0.5f, 1f), e), 0.03f + 0.065f * e)
+                    nebula(1.85f, 0.62f, 210f, lerp(Color(0xFFAEB8D6), hsv(palette.hue + 40f, 0.5f, 1f), e), 0.03f + 0.07f * e)
+                    nebula(2.9f, 0.5f, 190f, lerp(Color(0xFFB4BCD8), palette.halo, e), 0.03f + 0.07f * e)
                 }
-                nebula(0.20f, 0.70f, 200f, lerp(Color(0xFFAEB8D6), palette.halo, e), 0.035f + 0.075f * e)
-                nebula(0.92f, 0.42f, 170f, lerp(Color(0xFFB9B2D6), hsv(palette.hue - 55f, 0.5f, 1f), e), 0.03f + 0.065f * e)
-                nebula(1.85f, 0.62f, 210f, lerp(Color(0xFFAEB8D6), hsv(palette.hue + 40f, 0.5f, 1f), e), 0.03f + 0.07f * e)
-                nebula(2.9f, 0.5f, 190f, lerp(Color(0xFFB4BCD8), palette.halo, e), 0.03f + 0.07f * e)
             }
 
             // ---- the moon: it shoots rays now and then, its path lies on the water
@@ -1076,7 +1108,7 @@ fun NightScene(
                 MOON_RAYS.forEachIndexed { i, r ->
                     val shot = if (!reduce && i == shotRay && shotQ < 1f) sin(PI.toFloat() * shotQ) else 0f
                     val len = reach * r[1] * (0.88f + 0.12f * wave(7_000, r[3])) * (1f + 0.9f * shot)
-                    val half = tan((0.55f + 0.7f * r[2]) * PI.toFloat() / 180f)
+                    val half = seedShape.moonRayHalfWidth(i)
                     val a = (0.075f + 0.035f * wave(5_300, r[3]) + 0.12f * shot) * moonPower
                     withTransform({
                         translate(mx, my)
@@ -1318,9 +1350,11 @@ fun NightScene(
             }
             val farIsle = lerp(lerp(lerp(OFF_ISLAND, OFF_SKY_HORIZON, 0.45f), lerp(palette.island, palette.skyHorizon, 0.4f), e), muted(DAY_FAR_ISLE, vivid), dayK * (1f - 0.3f * overcast))
             val nearIsle = lerp(lerp(OFF_ISLAND, palette.island, e), muted(DAY_ISLAND, vivid), dayK * (1f - 0.3f * overcast))
-            if (hz > 0f && hz < h) {
-                isle(isles[0], isles[1], FAR_ISLES, DEPTH_FAR_ISLES)
-                isle(isles[2], isles[3], NEAR_ISLES, DEPTH_NEAR_ISLES)
+            if (hz > 0f && hz < h && w > 0f) {
+                if (islandGeometry.changed(w, hz, yaw, zoom, skyH)) {
+                    isle(isles[0], isles[1], FAR_ISLES, DEPTH_FAR_ISLES)
+                    isle(isles[2], isles[3], NEAR_ISLES, DEPTH_NEAR_ISLES)
+                }
                 drawPath(isles[0], farIsle)
                 drawPath(isles[1], palette.light.copy(alpha = 0.10f * e), style = Stroke(0.8.dp.toPx()))
                 drawPath(isles[2], nearIsle)
@@ -1437,14 +1471,14 @@ fun NightScene(
                             drawCircle(DOT_GLOW, 1f, Offset.Zero, alpha = (0.55f * power).coerceIn(0f, 1f), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tint, BlendMode.Modulate))
                         }
                         val stroke = 1.1.dp.toPx()
-                        GLITTER.forEach { g ->
+                        GLITTER.forEachIndexed { index, g ->
                             val t = g[0]
-                            val y = hz + 2.dp.toPx() + t.pow(1.7f) * depthH
+                            val y = hz + 2.dp.toPx() + seedShape.glitterDepth(index) * depthH
                             val fan = (5f + 58f * t).dp.toPx() * zoom * widen
                             val x = lx + g[1] * fan + wave(4_300, g[3]) * (1f + 4f * t).dp.toPx() * motion
                             val tw = (0.5f + 0.5f * wave(g[4].toLong(), g[3])).pow(3f)
-                            val a = (power * (1f - t).pow(1.2f) * (0.12f + 0.88f * tw) * (1f - 0.55f * abs(g[1]))).coerceIn(0f, 1f)
-                            if (a <= 0.01f) return@forEach
+                            val a = (power * seedShape.glitterFade(index) * (0.12f + 0.88f * tw) * (1f - 0.55f * abs(g[1]))).coerceIn(0f, 1f)
+                            if (a <= 0.01f) return@forEachIndexed
                             val half = (1.2f + 7f * t).dp.toPx() * g[2] * zoom * (0.6f + 0.4f * tw)
                             drawLine(tint.copy(alpha = a), Offset(x - half, y), Offset(x + half, y), stroke * (0.8f + 0.6f * t), StrokeCap.Round)
                         }
@@ -1496,16 +1530,16 @@ fun NightScene(
                     // the surface: small wavelets catching the light, tiny and dense far off, wider near us; the
                     // nearer one is, the faster it slides past as the camera travels (the water lies flat)
                     val waveletInk = lerp(lineColor, Color.White, 0.25f * dayK)
-                    WAVELETS.forEach { v ->
+                    WAVELETS.forEachIndexed { index, v ->
                         val t = v[0]
-                        val y = hz + 3.dp.toPx() + t.pow(1.9f) * (h - hz) * 0.95f
+                        val y = hz + 3.dp.toPx() + seedShape.waveletDepth(index) * (h - hz) * 0.95f
                         val depth = 0.6f + 1.2f * t
                         val u = (((v[1] + loop(60_000L + (v[3] * 30_000f).toLong()) * 0.25f - yaw * depth) % 1.4f) + 1.4f) % 1.4f - 0.2f
                         val x = u * w
                         val ww = (6f + 46f * t).dp.toPx() * v[2] * zoom
                         val bob = 0.5f + 0.5f * wave(3_900L + (v[3] * 2_000f).toLong(), v[3])
                         val a = (0.05f + 0.05f * e + 0.07f * dayK) * (0.35f + 0.65f * bob) * (1f - 0.35f * t)
-                        if (a <= 0.005f || x < -ww || x > w + ww) return@forEach
+                        if (a <= 0.005f || x < -ww || x > w + ww) return@forEachIndexed
                         val hh = ww * (0.16f + 0.06f * bob)
                         drawArc(
                             waveletInk.copy(alpha = a.coerceIn(0f, 1f)), 200f, 140f, false,
@@ -1768,6 +1802,6 @@ fun NightScene(
             snow(2)
             rainLayer(1)
         }
-        content()
+        androidx.compose.runtime.CompositionLocalProvider(LocalLakeGlass provides glassBackdrop) { content() }
     }
 }

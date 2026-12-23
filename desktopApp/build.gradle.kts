@@ -243,6 +243,10 @@ val shots: SourceSet by sourceSets.creating {
     runtimeClasspath += output + compileClasspath + sourceSets["main"].runtimeClasspath
 }
 dependencies { "shotsImplementation"(libs.kotlinx.coroutines.test) }
+// Desktop demo labels follow the packaged desktop version, but stay clearly marked as previews.
+tasks.withType<JavaExec>().matching { it.name in setOf("performancePreview", "shots", "accessoryPreview", "reel") }.configureEach {
+    systemProperty("ghostly.preview.desktopVersion", ghostlyVersion)
+}
 // ./gradlew :desktopApp:reel -Pmain=ReelSpikeKt  →  the desktop showcase reel (D:\ghostly-edit)
 tasks.register<JavaExec>("reel") {
     group = "verification"
@@ -279,10 +283,17 @@ tasks.register<JavaExec>("performancePreview") {
     args("--performance", providers.gradleProperty("perfOutput").orElse(layout.buildDirectory.dir("performance").get().asFile.absolutePath).get())
     args(providers.gradleProperty("perfSeconds").orElse("25").get())
     systemProperty("ghostly.sky", "22:00")
+    systemProperty("ghostly.perf.screenshot", providers.gradleProperty("perfScreenshot").orElse("false").get())
+    systemProperty("ghostly.perf.focusable", providers.gradleProperty("perfFocusable").orElse("true").get())
+    systemProperty("ghostly.perf.position", providers.gradleProperty("perfPosition").orElse("default").get())
+    systemProperty("ghostly.perf.scenario", providers.gradleProperty("perfScenario").orElse("default").get())
+    systemProperty("ghostly.perf.reducedMotion", providers.gradleProperty("perfReducedMotion").orElse("false").get())
+    systemProperty("ghostly.perf.vpn", providers.gradleProperty("perfVpnState").orElse("connected").get())
     providers.gradleProperty("perfApi").orNull?.let { systemProperty("skiko.renderApi", it) }
     jvmArgs("-Xmx512m")
     providers.gradleProperty("perfJfr").orNull?.let {
-        jvmArgs("-XX:StartFlightRecording=settings=profile,filename=$it,dumponexit=true")
+        val settings = layout.projectDirectory.file("src/shots/jfr/scene-cpu.jfc").asFile.invariantSeparatorsPath
+        jvmArgs("-XX:StartFlightRecording=settings=$settings,filename=$it,dumponexit=true")
     }
 }
 

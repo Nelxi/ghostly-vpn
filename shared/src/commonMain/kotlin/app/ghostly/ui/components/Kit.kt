@@ -160,7 +160,7 @@ fun Field(
         Text(label, style = MaterialTheme.typography.labelMedium, color = c.ink2)
         Spacer(Modifier.height(6.dp))
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(Radius.tile)).background(c.surface3)
+            Modifier.fillMaxWidth().heightIn(min = 50.dp).insetPlate(RoundedCornerShape(Radius.tile))
                 .border(1.dp, edge, RoundedCornerShape(Radius.tile)).padding(start = 14.dp, end = if (password) 4.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -201,7 +201,7 @@ fun Stepper(value: Int, min: Int, max: Int, onChange: (Int) -> Unit, modifier: M
     val c = Ghost.colors
     val feel = LocalHapticOf.current
     Row(
-        modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(Radius.tile)).background(c.surface3).padding(5.dp),
+        modifier.fillMaxWidth().height(58.dp).insetPlate(RoundedCornerShape(Radius.tile)).padding(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StepButton(Icons.Rounded.Remove, value - step >= min) { feel(app.ghostly.core.vpn.Haptic.TICK); onChange((value - step).coerceAtLeast(min)) }

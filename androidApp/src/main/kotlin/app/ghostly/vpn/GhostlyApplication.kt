@@ -352,17 +352,8 @@ class AndroidPlatform(private val context: Context) : PlatformInfo {
         true
     }.getOrDefault(false)
 
-    override suspend fun tcpPing(host: String, port: Int, timeoutMs: Int): Long = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching {
-            val addr = java.net.InetSocketAddress(host, port) // DNS outside the timer
-            if (addr.isUnresolved) return@runCatching -1L
-            java.net.Socket().use { s ->
-                val t0 = System.nanoTime()
-                s.connect(addr, timeoutMs)
-                ((System.nanoTime() - t0) / 1_000_000).coerceAtLeast(1)
-            }
-        }.getOrDefault(-1L)
-    }
+    override suspend fun tcpPing(host: String, port: Int, timeoutMs: Int): Long =
+        app.ghostly.core.vpn.JvmTcpPing.measure(host, port, timeoutMs)
 
     // The app is excluded from its own tunnel, so these sockets go straight to the network.
     override val canProbeNet: Boolean get() = true

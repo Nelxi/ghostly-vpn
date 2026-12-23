@@ -1,5 +1,6 @@
 package app.ghostly.ui.screens.cabinet
 
+import app.ghostly.ui.components.dialogPlate
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -796,7 +797,7 @@ private fun PaymentBanner(controller: GhostlyController, modifier: Modifier) {
         val w = last ?: return@AnimatedVisibility
         val c = Ghost.colors
         Row(
-            Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(RoundedCornerShape(Radius.card)).background(c.surface2)
+            Modifier.widthIn(max = 560.dp).fillMaxWidth().dialogPlate(RoundedCornerShape(Radius.card))
                 .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(Radius.card)).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

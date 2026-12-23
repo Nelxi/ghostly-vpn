@@ -3,9 +3,7 @@ package app.ghostly.ui
 import app.ghostly.core.model.Server
 import kotlin.math.roundToLong
 import app.ghostly.i18n.tr
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
+import app.ghostly.core.exitCountryFlag
 
 object Format {
 
@@ -125,10 +123,7 @@ data class ServerSection(val flag: String, val lte: Boolean)
 
 fun Server.section(): ServerSection? = countryFlag()?.let { ServerSection(it, isWhitelist) }
 
-fun Server.countryFlag(): String? =
-    if (((config?.get("meta") as? JsonObject)?.get("routeMode") as? JsonPrimitive)?.contentOrNull == "moscow"
-        || name.trimStart().startsWith("🇷🇺 🤝 "))
-        FLAG_ANYWHERE.findAll(name).lastOrNull()?.value else FLAG_ANYWHERE.find(name)?.value
+fun Server.countryFlag(): String? = exitCountryFlag()
 
 private val SEARCH_SPACE = Regex("\\s+")
 
@@ -147,9 +142,6 @@ fun ServerTitle.withoutLte(): ServerTitle {
     val parts = subtitle.split(" · ")
     return ServerTitle(flag, parts.first(), parts.drop(1).joinToString(" · ").ifEmpty { null })
 }
-
-/** A regional-indicator pair (a flag emoji) anywhere in a string. */
-private val FLAG_ANYWHERE = Regex("[\\x{1F1E6}-\\x{1F1FF}]{2}")
 
 fun Server.protocolLabel(): String = when (protocol) {
     "vless" -> "VLESS"

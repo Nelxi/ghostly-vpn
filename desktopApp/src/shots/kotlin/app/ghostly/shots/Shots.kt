@@ -1,6 +1,9 @@
 package app.ghostly.shots
 
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -54,6 +57,8 @@ private data class Shot(
     /** Extra pictures at these milliseconds (a filmstrip of a transition): <name>-<ms>.png. */
     val film: List<Long> = emptyList(),
     val features: Boolean = false,
+    val reducedMotion: Boolean = false,
+    val extraProxyQa: Boolean = false,
 )
 
 private val SHOTS = listOf(
@@ -111,6 +116,18 @@ fun main(args: Array<String>) {
     val out = File(args.firstOrNull() ?: "build/shots").apply { mkdirs() }
     val only = args.drop(1).flatMap { it.split(',') }.filter { it.isNotBlank() }.toSet()
     runBlocking { app.ghostly.i18n.L10n.load("ru") }
+    if ("glass-qa" in only || "glass-extra-qa" in only) {
+        // Headless material review; unlike performancePreview this never captures the user's screen.
+        if ("glass-qa" in only) for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
+            for (tab in listOf("HOME", "SETTINGS", "SERVERS")) {
+                render(Shot("glass-${tab.lowercase()}-$vpn-$scale", tab, widthDp = 1040, heightDp = 700,
+                    scale = scale, desktop = true, vpn = vpn, settleMs = 1800, reducedMotion = true), out)
+            }
+        for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
+            render(Shot("glass-extra-proxies-$vpn-$scale", "SETTINGS", widthDp = 1040, heightDp = 760,
+                scale = scale, desktop = true, vpn = vpn, settleMs = 3000, reducedMotion = true, extraProxyQa = true), out)
+        exitProcess(0)
+    }
     for (shot in SHOTS) {
         if (only.isNotEmpty() && shot.name !in only) continue
         runCatching { render(shot, out) }.onFailure { System.err.println("${shot.name}: ${it.stackTraceToString()}") }
@@ -123,8 +140,26 @@ private fun performancePreview(output: String, seconds: Int) {
     // Same renderer defaults as the application, without touching the real instance or its VPN.
     app.ghostly.desktop.configureDesktopRendering()
     val out = File(output).apply { mkdirs() }
+    val scenario = System.getProperty("ghostly.perf.scenario", "default")
+    val demo = when (scenario) {
+        "default" -> if (seconds <= 0) "tab:HOME" else "tabs:2000"
+        "cycle" -> "tabs:2000"
+        "home" -> "tab:HOME"
+        "servers" -> "tab:SERVERS"
+        else -> error("perfScenario must be default, cycle, home or servers")
+    }
+    val focusable = System.getProperty("ghostly.perf.focusable", "true").toBooleanStrict()
+    val alignment = when (System.getProperty("ghostly.perf.position", "default")) {
+        "default" -> null
+        "top-left" -> Alignment.TopStart
+        "top-right" -> Alignment.TopEnd
+        else -> error("perfPosition must be default, top-left or top-right")
+    }
     val dir = Files.createTempDirectory("ghostly-perf-").toFile()
-    val shot = Shot("performance", "HOME", desktop = true, vpn = "connected", demo = if (seconds <= 0) "tab:HOME" else "tabs:2000", features = seconds <= 0)
+    val vpn = System.getProperty("ghostly.perf.vpn", "connected")
+    require(vpn == "idle" || vpn == "connected") { "perfVpnState must be idle or connected" }
+    val reducedMotion = System.getProperty("ghostly.perf.reducedMotion", "false").toBooleanStrict()
+    val shot = Shot("performance", "HOME", desktop = true, vpn = vpn, demo = demo, features = seconds <= 0, reducedMotion = reducedMotion)
     seed(dir, shot)
     runBlocking { app.ghostly.i18n.L10n.load("ru") }
     val controller = GhostlyController(ShotPlatform(dir.absolutePath, shot.demo, true, if (shot.features) DemoStage() else null), ShotBackend(shot.vpn))
@@ -144,7 +179,12 @@ private fun performancePreview(output: String, seconds: Int) {
         androidx.compose.ui.window.Window(
             onCloseRequest = ::exitApplication,
             title = if (shot.features) "Ghostly demo — test VPN and proxies" else "Ghostly performance preview",
-            state = androidx.compose.ui.window.rememberWindowState(width = 1180.dp, height = 780.dp),
+            state = if (alignment == null) {
+                androidx.compose.ui.window.rememberWindowState(width = 1180.dp, height = 780.dp)
+            } else {
+                androidx.compose.ui.window.rememberWindowState(position = WindowPosition(alignment), width = 1180.dp, height = 780.dp)
+            },
+            focusable = focusable,
         ) {
             if (app.ghostly.desktop.hostOs == app.ghostly.desktop.HostOs.WINDOWS) app.ghostly.desktop.WindowsChrome.darkTitleBar(window)
             androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -152,10 +192,36 @@ private fun performancePreview(output: String, seconds: Int) {
                 val start = System.nanoTime()
                 var last = 0L
                 var cpuStart = 0L
+                var fromEpochMs = 0L
+                var nextVisibilitySample = 0L
+                var samples = 0
+                var focused = 0
+                var showing = 0
+                var minimized = 0
+                var clientWidth = 0
+                var clientHeight = 0
+                var sizeChanges = 0
                 while (System.nanoTime() - start < seconds.coerceAtLeast(10) * 1_000_000_000L) {
                     androidx.compose.runtime.withFrameNanos { now ->
                         if (System.nanoTime() - start >= 5_000_000_000L) {
-                            if (cpuStart == 0L) cpuStart = cpuTimeNanos()
+                            if (fromEpochMs == 0L) {
+                                fromEpochMs = System.currentTimeMillis()
+                                cpuStart = cpuTimeNanos()
+                            }
+                            // Sample our own window twice per second, never inspect other windows. A window
+                            // can be "showing" and still be occluded; these fields do not measure display presents.
+                            if (now >= nextVisibilitySample) {
+                                nextVisibilitySample = now + 500_000_000L
+                                val w = window.contentPane.width
+                                val h = window.contentPane.height
+                                if (samples > 0 && (w != clientWidth || h != clientHeight)) sizeChanges++
+                                clientWidth = w
+                                clientHeight = h
+                                samples++
+                                if (window.isFocused) focused++
+                                if (window.isShowing) showing++
+                                if ((window.extendedState and java.awt.Frame.ICONIFIED) != 0) minimized++
+                            }
                             if (last != 0L) intervals.add((now - last) / 1_000_000.0)
                             last = now
                         }
@@ -166,11 +232,19 @@ private fun performancePreview(output: String, seconds: Int) {
                 val report = "frames=${sorted.size} meanMs=${intervals.average()} " +
                     "p50Ms=${percentile(0.50)} p95Ms=${percentile(0.95)} p99Ms=${percentile(0.99)} " +
                     "over25ms=${intervals.count { it > 25 }} over50ms=${intervals.count { it > 50 }} " +
-                    "cpuSeconds=${(cpuTimeNanos() - cpuStart) / 1e9}"
+                    "cpuSeconds=${(cpuTimeNanos() - cpuStart) / 1e9}" +
+                    " renderApi=${window.renderApi} displayHz=${window.graphicsConfiguration.device.displayMode.refreshRate}" +
+                    " over180Hz=${intervals.count { it > 1000.0 / 180 }} over120Hz=${intervals.count { it > 1000.0 / 120 }}" +
+                    " over60Hz=${intervals.count { it > 1000.0 / 60 }} warmupSeconds=5" +
+                    " fromEpochMs=$fromEpochMs toEpochMs=${System.currentTimeMillis()} vpn=$vpn reducedMotion=$reducedMotion" +
+                    " demo=$demo focusable=$focusable windowSamples=$samples focused=$focused showing=$showing minimized=$minimized" +
+                    " clientAwtUnits=${clientWidth}x${clientHeight} sizeChanges=$sizeChanges dpiScale=${window.graphicsConfiguration.defaultTransform.scaleX}"
                 File(out, "frames.txt").writeText(report)
                 println(report)
-                val bounds = window.bounds
-                javax.imageio.ImageIO.write(java.awt.Robot().createScreenCapture(bounds), "png", File(out, "preview.png"))
+                if (java.lang.Boolean.getBoolean("ghostly.perf.screenshot")) {
+                    val bounds = window.bounds
+                    javax.imageio.ImageIO.write(java.awt.Robot().createScreenCapture(bounds), "png", File(out, "preview.png"))
+                }
                 exitApplication()
             }
             GhostlyApp(controller)
@@ -195,12 +269,41 @@ private fun render(shot: Shot, out: File) {
         // A filmstrip keeps every frame rendered inside its window (software rendering of the 3D pages is slow,
         // so fixed instants would mostly be missed).
         val window = if (shot.film.isEmpty()) LongRange.EMPTY else shot.film.first()..shot.film.last()
+        var openedProxy = false
+        var scrolledProxy = false
+        fun tree(n: SemanticsNode): Sequence<SemanticsNode> = sequence {
+            yield(n); for (child in n.children) yieldAll(tree(child))
+        }
+        fun nodes() = scene.semanticsOwners.asSequence().flatMap { tree(it.rootSemanticsNode) }
+        fun extraLabel() = nodes().firstOrNull { n -> n.config.getOrNull(SemanticsProperties.Text)
+            .orEmpty().any { it.text.contains("11080") && it.text.contains("SOCKS", ignoreCase = true) } }
         while (true) {
             val ms = (System.nanoTime() - t0) / 1_000_000
             if (ms >= shot.settleMs) break
             val frame = scene.render(System.nanoTime() - t0)
+            if (shot.extraProxyQa && !openedProxy && ms > 350) {
+                val label = nodes().firstOrNull { n -> n.config.getOrNull(SemanticsProperties.Text)
+                    .orEmpty().any { it.text.contains("SOCKS5 :") } }
+                val click = label?.let { n -> generateSequence(n) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsActions.OnClick)?.action }.firstOrNull() }
+                openedProxy = click?.invoke() == true
+            }
+            if (shot.extraProxyQa && openedProxy && !scrolledProxy && ms > 650) {
+                val target = extraLabel()
+                val list = target?.let { label -> generateSequence(label) { it.parent }.firstOrNull { n ->
+                    n.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke()?.let { it > 0 } == true
+                } }
+                // The desktop sidebar can scroll too. Act only on the list containing our fixture port.
+                val dy = target?.let { it.positionInRoot.y - 200f * shot.scale }
+                if (dy != null && dy > 0) scrolledProxy = list?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, dy) == true
+            }
             if (ms in window) frame.encodeToData(EncodedImageFormat.PNG)?.let { File(out, "${shot.name}-$ms.png").writeBytes(it.bytes) }
             Thread.sleep(8)
+        }
+        if (shot.extraProxyQa) {
+            val top = extraLabel()?.positionInRoot?.y
+            check(openedProxy && scrolledProxy && top != null && top in (82f*shot.scale)..(h-80f*shot.scale)) {
+                "QA extra-proxy row is not in the viewport: opened=$openedProxy, scrolled=$scrolledProxy, fixtureTop=$top, height=$h"
+            }
         }
         val image = scene.render(System.nanoTime() - t0)
         val png = image.encodeToData(EncodedImageFormat.PNG) ?: error("no png")
@@ -216,7 +319,7 @@ private fun seed(dir: File, shot: Shot) {
     val store = FileStore(dir.absolutePath)
     store.save(
         "settings.json", AppSettings.serializer(),
-        AppSettings(autoUpdateSubs = false, autoCheckUpdates = false, autoInstallUpdates = false, autoConnect = false, stageMode = shot.features, language = "ru"),
+        AppSettings(autoUpdateSubs = false, autoCheckUpdates = false, autoInstallUpdates = false, autoConnect = false, stageMode = shot.features, reduceMotion = shot.reducedMotion, language = "ru"),
     )
     if (!shot.onboarded) return
     val now = System.currentTimeMillis()
@@ -246,7 +349,7 @@ private fun seed(dir: File, shot: Shot) {
         updatedAt = now - 7 * 60_000, servers = servers,
     )
     store.save("profiles.json", ListSerializer(Profile.serializer()), listOf(profile))
-    if (shot.features) {
+    if (shot.features || shot.extraProxyQa) {
         val initial = store.load("settings.json", AppSettings.serializer()) ?: AppSettings()
         val entries = List(6) { i ->
             val srv = servers[1 + i % 5]
@@ -262,7 +365,9 @@ private class ShotPlatform(override val dataDir: String, override val demo: Stri
     override val osVersion = if (desktop) "11" else "16"
     override val deviceModel = if (desktop) "Desktop" else "Nothing A059"
     override val hwid = "shot-device-0001"
-    override val appVersion = "0.3.62-preview"
+    override val appVersion = if (desktop) {
+        System.getProperty("ghostly.preview.desktopVersion")?.let { "$it-preview" } ?: "preview"
+    } else "preview"
     override val updateAsset = if (desktop) "Ghostly-Windows.exe" else "Ghostly-Android.apk"
     override val isDesktop: Boolean get() = desktop
     override fun openUrl(url: String) {}

@@ -10,6 +10,7 @@ import app.ghostly.core.mihomo.MihomoApi
 import app.ghostly.core.mihomo.MihomoConfigBuilder
 import app.ghostly.core.mihomo.MihomoCore
 import app.ghostly.core.mihomo.MihomoIngress
+import app.ghostly.core.mihomo.MihomoProbeChannels
 import app.ghostly.core.mihomo.MihomoPick
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.Profile
@@ -60,7 +61,7 @@ object AndroidMihomo : MihomoCore {
         private set
 
     /** What the next "connected" broadcast belongs to. */
-    private class Pending(val serverId: String, val profileId: String?, val controller: Int, val secret: String, val appPort: Int, val picks: List<MihomoPick>)
+    private class Pending(val serverId: String, val profileId: String?, val controller: Int, val secret: String, val appPort: Int, val picks: List<MihomoPick>, val scoped: MihomoProbeChannels)
     @Volatile private var pending: Pending? = null
     // Broadcasts and REST callbacks can outlive Stop or a replacement. Only the current start owns state.
     private var sessionId: String? = null
@@ -113,12 +114,14 @@ object AndroidMihomo : MihomoCore {
                 proxy = if (settings.localProxy) XrayConfigBuilder.localProxy(settings) else null,
             )
             val plan = MihomoConfigBuilder.build(server, profile, settings, ingress, stored = stored)
+            val scoped = MihomoProbeChannels.prepare(plan.config, profile?.servers ?: listOf(server),
+                if (plan.links == null) null else MihomoConfigBuilder.LINKS_PROVIDER, profile)
             val dir = profileDir(app).apply { mkdirs() }
             // The bridge moves provider files under <profile>/providers/.
             plan.links?.let { File(dir, "providers").apply { mkdirs() }.resolve(MihomoConfigBuilder.LINKS_FILE).writeText(it) }
-            File(dir, "config.yaml").writeText(JsonX.encodeToString(JsonObject.serializer(), plan.config))
+            File(dir, "config.yaml").writeText(JsonX.encodeToString(JsonObject.serializer(), scoped.config))
             copyGeoData()
-            val next = Pending(server.id, profile?.id, controller, secret, appPort0, plan.picks)
+            val next = Pending(server.id, profile?.id, controller, secret, appPort0, plan.picks, scoped)
 
             val intent = Intent(app, MihomoVpnService::class.java)
                 .setAction(MihomoVpnService.ACTION_START)
@@ -179,21 +182,29 @@ object AndroidMihomo : MihomoCore {
             MihomoVpnService.STATE_CONNECTED -> {
                 if (state.value != VpnState.Connecting || attachJob != null) return
                 attachJob = scope.launch {
-                    val client = MihomoApi(p.controller, p.secret)
+                    val client = MihomoApi(p.controller, p.secret, p.scoped)
                     var published = false
                     try {
                         client.log = { log("api: $it") }
                         // The core answers once the config is applied; normally right away.
                         var tries = 0
-                        while (!client.ready() && tries++ < 50) delay(100)
-                        log(if (tries >= 50) "controller NOT ready on 127.0.0.1:${p.controller} after ${tries * 100} ms" else "controller ready after ~${tries * 100} ms")
+                        var ready = client.ready()
+                        while (!ready && tries++ < 50) { delay(100); ready = client.ready() }
+                        log(if (!ready) "controller NOT ready on 127.0.0.1:${p.controller} after ${tries * 100} ms" else "controller ready after ~${tries * 100} ms")
                         if (!isActive) return@launch
-                        val applied = client.applyPicks(p.picks)
+                        val applied = ready && client.applyPicks(p.picks)
                         if (!isActive) return@launch
-                        log("applyPicks(${p.picks.size}): " + (if (applied) "ok" else "FAILED") + " " + p.picks.joinToString { pk -> "${pk.group}→${pk.choice ?: "${pk.provider}#${pk.providerIndex}"}" })
-                        // What the core actually routes by now — the one line that settles "did it apply".
-                        log("groups now: " + client.groups().joinToString { g -> "${g.name}=${g.now}" })
-                        if (!isActive) return@launch
+                        if (!applied) {
+                            synchronized(this@AndroidMihomo) {
+                                if (pending === p && state.value == VpnState.Connecting) {
+                                    // Stop this unconfirmed session; never expose its fallback as the requested route.
+                                    app.startService(Intent(app, MihomoVpnService::class.java).setAction(MihomoVpnService.ACTION_STOP))
+                                    stopLocal()
+                                    mutableState.value = VpnState.Failed(tr("Не удалось переключиться на выбранный сервер"), retryable = false)
+                                }
+                            }
+                            return@launch
+                        }
                         val coreVersion = client.version()
                         log("core version: $coreVersion")
                         synchronized(this@AndroidMihomo) {
@@ -307,26 +318,23 @@ object AndroidMihomo : MihomoCore {
      * without it the `:mihomo` process loads a ping-only config (no TUN, no VPN) for the duration, the
      * same way desktop runs a throwaway mihomo — so pings work before connecting, not only after.
      */
-    override suspend fun pingProfile(servers: List<Server>, profile: Profile, url: String, onResult: (String, Long) -> Unit): Unit = withContext(Dispatchers.IO) {
+    override suspend fun pingProfile(servers: List<Server>, profile: Profile, settings: AppSettings, url: String, onResult: (String, Long) -> Unit): Unit = withContext(Dispatchers.IO) {
         if (!directProbesBypassTunnel) {
             val client = api
-            if (client != null && pending?.profileId == profile.id) measure(client, servers, url, onResult)
+            if (client != null && pending?.profileId == profile.id && client.ownsProfile(profile)) measure(client, servers, url, onResult)
             return@withContext
         }
-        val proxies = servers.mapNotNull { it.mihomo }
-        if (proxies.isEmpty()) return@withContext
         pingLock.withLock {
             if (!directProbesBypassTunnel) return@withLock
             val controller = freePort()
             val secret = randomSecret()
             val dir = pingDir(app).apply { mkdirs() }
-            val cfg = kotlinx.serialization.json.buildJsonObject {
-                put("log-level", kotlinx.serialization.json.JsonPrimitive("silent"))
-                put("unified-delay", kotlinx.serialization.json.JsonPrimitive(true))
-                put("proxies", kotlinx.serialization.json.JsonArray(proxies))
-                put("rules", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("MATCH,DIRECT"))))
-            }
-            File(dir, "config.yaml").writeText(JsonX.encodeToString(JsonObject.serializer(), cfg))
+            val preview = MihomoProbeChannels.preview(profile, servers, settings, controller, secret) ?: return@withLock
+            val scoped = preview.channels
+            if (scoped.names.isEmpty()) return@withLock
+            copyGeoData()
+            preview.links?.let { File(dir,"providers").apply { mkdirs() }.resolve(MihomoConfigBuilder.LINKS_FILE).writeText(it) }
+            File(dir, "config.yaml").writeText(JsonX.encodeToString(JsonObject.serializer(), scoped.config))
             // A plain start (not foreground, no VPN): only ever asked while the app is on screen.
             val started = runCatching {
                 app.startService(
@@ -335,7 +343,7 @@ object AndroidMihomo : MihomoCore {
                         .putExtra(MihomoVpnService.EXTRA_SECRET, secret),
                 )
             }.isSuccess
-            val client = MihomoApi(controller, secret)
+            val client = MihomoApi(controller, secret, scoped)
             try {
                 var ready = false
                 val deadline = System.currentTimeMillis() + 10_000
@@ -343,7 +351,7 @@ object AndroidMihomo : MihomoCore {
                     if (client.ready()) { ready = true; break }
                     delay(100)
                 }
-                if (ready) measure(client, servers, url, onResult, timeoutMs = 6000)
+                if (ready) measure(client, servers, url, onResult)
             } finally {
                 client.close()
                 runCatching { app.startService(Intent(app, MihomoVpnService::class.java).setAction(MihomoVpnService.ACTION_PING_DONE)) }
@@ -351,10 +359,10 @@ object AndroidMihomo : MihomoCore {
         }
     }
 
-    private suspend fun measure(client: MihomoApi, servers: List<Server>, url: String, onResult: (String, Long) -> Unit, timeoutMs: Int = 5000) {
+    private suspend fun measure(client: MihomoApi, servers: List<Server>, url: String, onResult: (String, Long) -> Unit) {
         val gate = kotlinx.coroutines.sync.Semaphore(12)
         kotlinx.coroutines.coroutineScope {
-            servers.forEach { s -> launch { gate.withPermit { onResult(s.id, client.delay(s.name, url, timeoutMs)) } } }
+            servers.forEach { s -> launch { gate.withPermit { onResult(s.id, client.delay(s, url)) } } }
         }
     }
 

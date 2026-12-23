@@ -1,8 +1,14 @@
 package app.ghostly.ui.components
 
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Vertices
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -14,7 +20,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -107,32 +112,70 @@ fun GlassCard(
  * A plate over the night (cards, the dock, the sidebar, pills): clipped to [shape], translucent ink, the
  * lit top edge and a hairline border. [lit] 0..1 (hover) warms the border towards the accent.
  */
-fun Modifier.plate(shape: Shape, strong: Boolean = false, lit: () -> Float = { 0f }): Modifier = composed {
-    val c = Ghost.colors
-    val fill = if (strong) c.plate.copy(alpha = (c.plate.alpha + 0.05f).coerceAtMost(1f)) else c.plate
-    // From the theme (switched once on connect), not the scene's animated energy: reading that here made
-    // every plate redraw on every frame of the 2-second colour spread.
-    val e = c.lit
-    clip(shape)
-        .drawBehind {
-            drawRect(fill)
-            // Sky light on the plate: a faint wash from the top, and the edge that catches it.
-            if (e > 0.01f) drawRect(Brush.verticalGradient(listOf(c.accent.copy(alpha = 0.045f * e), Color.Transparent), endY = 90.dp.toPx()))
-        }
-        .border(
-            1.dp,
-            Brush.verticalGradient(
-                listOf(
-                    lerp(Color.White.copy(alpha = 0.06f), c.accent.copy(alpha = 0.5f), lit()),
-                    Color.White.copy(alpha = 0.06f + 0.03f * lit()),
-                ),
-            ),
-            shape,
-        )
-}
+fun Modifier.plate(shape: Shape, strong: Boolean = false, lit: () -> Float = { 0f }): Modifier =
+    smokedSurface(shape, if (strong) PlateDepth.STRONG else PlateDepth.CARD, hover = lit)
 
-private val PLATE_EDGE_GREY = Color(0x12FFFFFF)
-private val PLATE_EDGE_LIT = Color(0x26C8B4FF)
+internal fun Modifier.insetPlate(shape: Shape, statusEdge: Color? = null): Modifier =
+    smokedSurface(shape, PlateDepth.INSET, statusEdge)
+
+internal fun Modifier.dialogPlate(shape: Shape): Modifier = smokedSurface(shape, PlateDepth.SHEET)
+
+private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: Color? = null, hover: () -> Float = { 0f }): Modifier = composed {
+    // The plate changes once with the theme. It never observes the lake's frame clock.
+    val c = Ghost.colors
+    val surface = smokedPlate(c.lit > .5f, depth)
+    val hoverColour = lerp(Color.White, c.accent, .30f)
+    val lake = LocalLakeGlass.current
+    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    onGloballyPositioned { coords = it }.clip(shape).drawWithCache {
+        val width = size.width.coerceAtLeast(1f)
+        val height = size.height.coerceAtLeast(1f)
+        val end = Offset(width * .29f, height)
+        val face = Brush.linearGradient(0f to surface.top, .47f to surface.body, 1f to surface.foot, end = end)
+        val rim = Brush.linearGradient(0f to surface.rimTop, .45f to surface.rimSide, 1f to surface.rimFoot,
+            end = Offset(width * .70f, height))
+        // A narrow inner bevel: alternating dark and silver across the same contour suggests thickness
+        // without sampling the backdrop, rendering a second scene or allocating an offscreen surface.
+        val bevel = Brush.linearGradient(listOf(Color.Black.copy(alpha = .24f), Color.White.copy(alpha = .085f)),
+            end = Offset(width * .65f, height))
+        // These are optical absorption / edge reflections over a displaced background image,
+        // not an attempt to paint the image with a gradient. The opaque fallback is independent.
+        val absorption = when(depth) {
+            PlateDepth.CARD -> .32f; PlateDepth.STRONG -> .30f; PlateDepth.INSET -> .48f; PlateDepth.SHEET -> .64f
+        }
+        val tint = Brush.linearGradient(0f to surface.top.copy(alpha=absorption+.06f),
+            .50f to surface.body.copy(alpha=absorption), 1f to surface.foot.copy(alpha=absorption+.07f), end=end)
+        var cachedMesh: Vertices? = null
+        var lastPosition: OpticalPlacement? = null
+        var lastSize: androidx.compose.ui.unit.IntSize? = null
+        val bevelStroke = Stroke(width = 3.8.dp.toPx())
+        val outline = shape.createOutline(size, layoutDirection, this)
+        // The existing shape clip removes the outer half; visible width remains one dp.
+        val stroke = Stroke(width = 2f * 1.dp.toPx())
+        onDrawWithContent {
+            val sampled = lake?.sampler
+            val pos = if(sampled != null) opticalPlacement(lake, coords) else null
+            if (sampled != null && pos != null && size.width >= 2 && size.height >= 2) {
+                if (pos != lastPosition || lastSize != sampled.full || cachedMesh == null) {
+                    cachedMesh = lensMesh(size, density, pos, sampled)
+                    lastPosition = pos; lastSize = sampled.full
+                }
+                drawIntoCanvas { it.drawVertices(cachedMesh!!, BlendMode.Modulate, sampled.paint) }
+                if (!lake.reportedFirstDraw) {
+                    lake.reportedFirstDraw = true; noteFirstGlassDraw(sampled.width, sampled.height)
+                }
+                drawRect(tint)
+            } else drawRect(face)
+            drawContent()
+            if (depth != PlateDepth.INSET) drawOutline(outline, bevel, style = bevelStroke)
+            if (statusEdge != null) drawOutline(outline, statusEdge, style = stroke)
+            else drawOutline(outline, rim, style = stroke)
+            // Read only here: an existing hover transition redraws, without rebuilding gradients or layout.
+            val k = hover().coerceIn(0f, 1f)
+            if (k > 0f) drawOutline(outline, hoverColour, alpha = .19f * k, style = stroke)
+        }
+    }
+}
 
 /** A soft coloured glow under a lit control. */
 fun Modifier.glowShadow(shape: Shape, color: Color, weight: Float = 1f): Modifier {
@@ -179,11 +222,33 @@ fun Modifier.spotlight(color: Color, radius: Dp = 240.dp): Modifier = composed {
                 }
             }
         }
-    }.drawWithContent {
-        drawContent()
-        if (a > 0.01f) {
-            val r = radius.toPx()
-            drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.13f * a), Color.Transparent), pos, r), r, pos)
+    }.drawWithCache {
+        val light = HoverSpotlight(radius.toPx())
+        onDrawWithContent {
+            drawContent()
+            if (a > 0.01f) light.draw(this, color.copy(alpha = 0.13f * a), pos)
+        }
+    }
+}
+
+/** Reuse the last exact gradient as the pointer moves. Fade-in colours are not quantized. */
+internal class HoverSpotlight(private val radius: Float) {
+    private var lastColor = Color.Unspecified
+    private var cached: Brush? = null
+
+    internal fun brush(color: Color): Brush {
+        val old = cached
+        if (old != null && color == lastColor) return old
+        return Brush.radialGradient(listOf(color, Color.Transparent), Offset.Zero, radius).also {
+            lastColor = color
+            cached = it
+        }
+    }
+
+    fun draw(scope: androidx.compose.ui.graphics.drawscope.DrawScope, color: Color, pos: Offset) {
+        with(scope) {
+            val gradient = brush(color)
+            translate(left = pos.x, top = pos.y) { drawCircle(gradient, radius, Offset.Zero) }
         }
     }
 }

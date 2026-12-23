@@ -54,7 +54,7 @@ class MihomoGroups(private val backend: DualCoreBackend?, private val scope: Cor
 
     suspend fun refresh() {
         val api = api() ?: return
-        _groups.value = runCatching { api.groups() }.getOrDefault(_groups.value)
+        _groups.value = runCatching { api.groups(probeUrl = pingUrl()) }.getOrDefault(_groups.value)
     }
 
     fun select(group: String, member: String) {

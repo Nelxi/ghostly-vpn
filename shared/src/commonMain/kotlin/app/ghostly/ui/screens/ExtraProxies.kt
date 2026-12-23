@@ -1,5 +1,6 @@
 package app.ghostly.ui.screens
 
+import app.ghostly.ui.components.insetPlate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,7 +55,12 @@ import androidx.compose.ui.unit.dp
 import app.ghostly.core.GhostlyController
 import app.ghostly.core.model.CoreType
 import app.ghostly.core.model.ExtraProxy
+import app.ghostly.core.model.ExtraProxyMode
 import app.ghostly.core.model.ExtraProxyType
+import app.ghostly.core.vpn.ExtraSocksPhase
+import app.ghostly.core.vpn.ExtraSocksReason
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import app.ghostly.core.model.Server
 import app.ghostly.core.model.address
 import app.ghostly.ui.components.FlagIcon
@@ -76,23 +82,29 @@ import app.ghostly.i18n.tr
 
 /**
  * «Дополнительные прокси» on the local-proxy page: any number of SOCKS5/HTTP proxies, each with its own
- * port, login and server. They run next to the main connection; auto-switching only moves the main one.
+ * port, login and server. Additional SOCKS listeners opt in to failover independently of the main connection.
  */
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun ExtraProxiesSection(controller: GhostlyController, host: String) {
     val s by controller.settings.collectAsState()
     val profiles by controller.profiles.collectAsState()
+    val connectionState by controller.state.collectAsState() // Eligibility follows the running core, not only its preference.
     val c = Ghost.colors
     val servers = remember(profiles) { controller.extraProxyServers() }
+    val policyProfiles = remember(s.extraProxies) {
+        s.extraProxies.filter { it.mode == ExtraProxyMode.FAILOVER }.mapNotNull { it.profileId }.toSet()
+    }
+    val options = remember(profiles, policyProfiles) {
+        policyProfiles.associateWith { id -> policyOptions(profiles.singleOrNull { it.id == id }?.servers.orEmpty()) }
+    }
     var selection by remember { mutableStateOf(ProxySelection()) }
     val order = s.extraProxies.map { it.id }
     LaunchedEffect(order) { selection = selection.retain(order) }
 
     SectionTitle(tr("Дополнительные прокси"))
     Text(
-        tr("Сколько угодно своих прокси: у каждого свой порт и свой сервер. Работают одновременно с основным подключением — ") +
-            tr("например, одни программы в Proxifier идут через Германию, другие через Нидерланды. Автосмена сервера их не трогает."),
+        tr("У каждого прокси свой порт. Сервер основного подключения выбирается отдельно."),
         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(6.dp, 0.dp, 6.dp, 10.dp),
     )
     if (s.core != CoreType.XRAY) Text(
@@ -159,7 +171,10 @@ internal fun ExtraProxiesSection(controller: GhostlyController, host: String) {
                     }
                 }
             }
-            ExtraProxyCard(x, controller, servers, host, clash, x.id in selection.ids, {
+            val unavailable = remember(x, s.core, s.allowLan, profiles, clash, connectionState) {
+                if (clash) ExtraSocksReason.PORT_BUSY else controller.extraProxyFailoverUnavailable(x)
+            }
+            ExtraProxyCard(x, controller, servers, x.profileId?.let(options::get).orEmpty(), unavailable, host, clash, x.id in selection.ids, {
                 selection = selection.click(x.id, order, toggle = true, range = false)
             }, { picked -> controller.bindExtraProxies(selection.serverTargets(x.id), picked.id) }, m)
             Spacer(Modifier.height(10.dp))
@@ -179,14 +194,24 @@ internal fun ExtraProxiesSection(controller: GhostlyController, host: String) {
 }
 
 @Composable
-private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers: List<Server>, host: String, portClash: Boolean, selected: Boolean, onSelect: () -> Unit, onServerPick: (Server) -> Unit, modifier: Modifier) {
+private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers: List<Server>, options: List<PolicyOption>, unavailable: ExtraSocksReason?, host: String, portClash: Boolean, selected: Boolean, onSelect: () -> Unit, onServerPick: (Server) -> Unit, modifier: Modifier) {
     val c = Ghost.colors
     val update = { f: (ExtraProxy) -> ExtraProxy -> controller.updateExtraProxy(x.id, f) }
-    val server = controller.extraProxyServer(x)
+    val server = if (x.mode == ExtraProxyMode.MANUAL) controller.extraProxyServer(x) else null
+    // Only the opted-in row observes its own phase/winner, never another listener or measured latency.
+    val status = if (x.mode == ExtraProxyMode.FAILOVER) {
+        val own = remember(controller, x.id) { controller.extraProxyStatus.map { it[x.id] }.distinctUntilChanged() }
+        own.collectAsState(initial = controller.extraProxyStatus.value[x.id]).value
+    } else null
     GlassCard(modifier.fillMaxWidth().then(if (selected) Modifier.border(1.dp, c.accent, RoundedCornerShape(app.ghostly.ui.components.Radius.card)) else Modifier), padding = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(selected, { onSelect() })
-            ServerPicker(server, x.serverName, servers, Modifier.weight(1f)) { picked -> controller.haptic(); onServerPick(picked) }
+            if (x.mode == ExtraProxyMode.MANUAL) {
+                ServerPicker(server, x.serverName, servers, Modifier.weight(1f)) { picked -> controller.haptic(); onServerPick(picked) }
+            } else {
+                // A manual anchor is not necessarily the live exit; the confirmed target is shown below.
+                Text("${x.type.title} · ${x.port}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            }
             Spacer(Modifier.width(10.dp))
             Box(Modifier.clip(RoundedCornerShape(14.dp)).hoverSound().clickable { controller.haptic(); update { it.copy(enabled = !it.enabled) } }.padding(4.dp)) {
                 GhostSwitch(x.enabled)
@@ -194,7 +219,7 @@ private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers
             Spacer(Modifier.width(4.dp))
             IconBubble(Icons.Rounded.Delete, { controller.haptic(); controller.removeExtraProxy(x.id) }, size = 36.dp, tint = c.bad)
         }
-        if (server == null) Text(
+        if (x.mode == ExtraProxyMode.MANUAL && server == null) Text(
             if (x.serverName == null) tr("Выбери сервер — без него прокси не поднимется")
             else tr("Сервера «{0}» больше нет в подписке — выбери другой", x.serverName),
             style = MaterialTheme.typography.bodySmall, color = c.bad, modifier = Modifier.padding(6.dp, 6.dp, 6.dp, 0.dp),
@@ -209,6 +234,14 @@ private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers
             style = MaterialTheme.typography.bodySmall, color = c.bad, modifier = Modifier.padding(6.dp, 6.dp, 6.dp, 0.dp),
         )
         Spacer(Modifier.height(4.dp))
+        ExtraProxyPolicyControls(x, unavailable, status, options,
+            onMode = { mode ->
+                controller.haptic()
+                if (!controller.setExtraProxyMode(x.id, mode)) controller.toast(policyReason(controller.extraProxyFailoverUnavailable(x)))
+            },
+            onCountry = { flag -> controller.haptic(); controller.bindExtraProxyCountry(setOf(x.id), flag) },
+            onKind = { id -> controller.haptic(); controller.bindExtraProxy(x.id, id) },
+        )
         ToggleRow(tr("Логин и пароль"), if (x.auth) null else tr("Сейчас прокси открыт без пароля"), x.auth, Icons.Rounded.Lock) { v -> update { it.copy(auth = v) } }
         if (x.auth) {
             CredentialField(tr("Логин"), x.user, controller) { v -> update { it.copy(user = v) } }
@@ -218,14 +251,16 @@ private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers
         Spacer(Modifier.height(10.dp))
         val link = x.address(host)
         val shown = x.address(host, maskPassword = true)
+        val ready = x.enabled && !portClash && if (x.mode == ExtraProxyMode.MANUAL) x.ready
+            else unavailable == null && status?.phase == ExtraSocksPhase.ACTIVE && !status.serverName.isNullOrBlank()
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.22f)).border(1.dp, c.line, RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth().insetPlate(RoundedCornerShape(14.dp))
                 .hoverSound().clickable { controller.haptic(); controller.platform.copyToClipboard(link); controller.toast(tr("Адрес прокси скопирован")) }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                shown, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = if (x.ready && !portClash) c.ink else c.ink3),
+                shown, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = if (ready) c.ink else c.ink3),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
             Icon(Icons.Rounded.ContentCopy, null, tint = c.ink3, modifier = Modifier.size(16.dp))
@@ -241,7 +276,7 @@ private fun ServerPicker(server: Server?, lostName: String?, servers: List<Serve
     var query by remember { mutableStateOf("") }
     Box(modifier) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface3).border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).insetPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
                 .hoverSound().clickable { open = true }.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

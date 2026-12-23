@@ -1,5 +1,6 @@
 package app.ghostly.ui.screens
 
+import app.ghostly.ui.components.plate
 import app.ghostly.ui.Tab
 import app.ghostly.ui.tabSky
 import app.ghostly.ui.components.nightGhost
@@ -104,8 +105,6 @@ import app.ghostly.ui.transportLabel
 import app.ghostly.ui.withoutLte
 import app.ghostly.i18n.tr
 
-private enum class Sort { LIST, PING, NAME }
-
 /**
  * @param onPicked called after a tap selects a server (the picker sheet closes itself with it).
  */
@@ -163,11 +162,28 @@ private fun ServersList(
     // Rows animate in once; after that (scrolling back, recycling) they just appear.
     val seen = remember { HashSet<String>() }
 
-    fun matches(s: Server) = s.matchesQuery(query)
-    fun sorted(list: List<Server>): List<Server> = if (list.size < 2) list else when (sort) {
-        Sort.LIST -> list
-        Sort.NAME -> list.orderedByName()
-        Sort.PING -> list.orderedByPing(pings)
+    // Build the cheap holders once. A collapsed profile does not filter or group its servers.
+    // The row projection observes query/locale and (only for ping sort) the live delays.
+    val providers = remember(profiles, activeId, controller) {
+        profiles.sortedByDescending { it.id == activeId }.map { profile ->
+            val active = profile.id == activeId
+            profile to ProfileRowProjection(
+                profile.servers,
+                { if (active) liveGroups.ifEmpty { staticGroups } else groupsByProfile[profile.id].orEmpty() },
+                { query }, { sort }, { pings },
+            )
+        }
+    }
+    val favoriteRows by remember(controller, profiles, activeId, mihomoGroups, groupsByProfile) {
+        val filtered = derivedStateOf {
+            if (favorites.isEmpty()) emptyList() else {
+                val inGroups = if (query.isBlank()) (mihomoGroups + groupsByProfile.filterKeys { it != activeId }.values.flatten())
+                    .flatMap { it.members }.toSet() else emptySet()
+                profiles.asSequence().flatMap { it.servers }
+                    .filter { it.id in favorites && it.matchesQuery(query) && it.name !in inGroups }.toList()
+            }
+        }
+        derivedStateOf { filtered.value.displayOrder(sort) { pings } }
     }
     val pick: (Server) -> Unit = { s ->
         controller.haptic()
@@ -215,20 +231,17 @@ private fun ServersList(
             item { BestRow(best, pings[best.id]?.ms) { pick(best) } }
         }
 
-        val favs = if (favorites.isEmpty()) emptyList() else {
-            val inGroups = if (query.isBlank()) (mihomoGroups + groupsByProfile.filterKeys { it != activeId }.values.flatten()).flatMap { it.members }.toSet() else emptySet()
-            profiles.asSequence().flatMap { it.servers }.filter { it.id in favorites && matches(it) && it.name !in inGroups }.toList()
-        }
-        if (favs.isNotEmpty()) {
+        if (favoriteRows.isNotEmpty()) {
             item { GroupLabel(tr("Избранное"), Icons.Rounded.Star) }
-            items(sorted(favs), key = { "fav:" + it.id }, contentType = { "server" }) { s ->
-                val ping by remember(s.id) { derivedStateOf { pings[s.id] } }
-                ServerRow(s, s.id == selected, ping, s.id in pinging, true, controller, Modifier.animateItem()) { pick(s) }
+            items(favoriteRows, key = { "fav:" + it.id }, contentType = { "server" }) { s ->
+                val ping by remember(controller, s.id) { derivedStateOf { pings[s.id] } }
+                val pending by remember(controller, s.id) { derivedStateOf { s.id in pinging } }
+                ServerRow(s, s.id == selected, ping, pending, true, controller, Modifier.animateItem()) { pick(s) }
             }
         }
 
         // The subscription in use comes first; the rest keep the order they were added in.
-        profiles.sortedByDescending { it.id == activeId }.forEach { profile ->
+        providers.forEach { (profile, projection) ->
             item(key = "profile:" + profile.id) {
                 ProfileHeader(profile, profile.id in collapsed, profile.id in refreshing, controller) {
                     collapsed = if (profile.id in collapsed) collapsed - profile.id else collapsed + profile.id
@@ -237,17 +250,14 @@ private fun ServersList(
             if (profile.id in collapsed) return@forEach
 
             val active = profile.id == activeId
-            val groups = if (active) mihomoGroups else groupsByProfile[profile.id].orEmpty()
-            val groupMembers = if (query.isBlank()) groups.flatMap { it.members }.toSet() else emptySet()
-            val (reserves, otherServers) = profile.servers.partition { it.isPublicReserve }
-            val reserveCountries = sorted(reserves.filter(::matches)).groupBy { it.countryFlag() }
+            val groups = projection.groups
+            val reserveCountries = projection.reserveCountries
             val testing = (if (active) liveTesting else emptySet()) +
                 groups.map { it.name }.filter { controller.groupTestKey(profile.id, it) in staticTesting }
-            val list = sorted(otherServers.filter { matches(it) && it.name !in groupMembers })
             if (query.isBlank()) {
                 val prefix = profile.id + "\u0000"
                 proxyGroups(
-                    groups.withoutReserveRows(reserves.map { it.name }.toSet()), openGroups.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.toSet(), testing, listPad,
+                    projection.visibleGroups, openGroups.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.toSet(), testing, listPad,
                     onToggle = { g -> (prefix + g).let { k -> openGroups = if (k in openGroups) openGroups - k else openGroups + k } },
                     onSelect = { g, m -> controller.haptic(); controller.pickGroup(g, m, profile.id) },
                     onTest = { g -> controller.haptic(app.ghostly.core.vpn.Haptic.TICK); controller.testGroup(g, profile.id) },
@@ -255,7 +265,7 @@ private fun ServersList(
                 )
             }
             var start = 0
-            list.countryBlocks(grouped = sort != Sort.PING).forEach { block ->
+            projection.blocks.forEach { block ->
                 val section = block.section
                 if (section != null) {
                     item(key = "country:${profile.id}:${section.flag}:${section.lte}", contentType = "country") {
@@ -267,9 +277,10 @@ private fun ServersList(
                 itemsIndexed(block.servers, key = { _, s -> s.id }, contentType = { _, _ -> "server" }) { index, s ->
                     val i = offset + index
                     val animate = remember(s.id) { seen.add(s.id) && i < 12 }
-                    val ping by remember(s.id) { derivedStateOf { pings[s.id] } }
+                    val ping by remember(controller, s.id) { derivedStateOf { pings[s.id] } }
+                    val pending by remember(controller, s.id) { derivedStateOf { s.id in pinging } }
                     ServerRow(
-                        s, s.id == selected, ping, s.id in pinging, s.id in favorites, controller, Modifier.appear(i, enabled = animate).animateItem(),
+                        s, s.id == selected, ping, pending, s.id in favorites, controller, Modifier.appear(i, enabled = animate).animateItem(),
                         showFlag = section == null, underLte = section?.lte == true,
                     ) { pick(s) }
                 }
@@ -285,9 +296,10 @@ private fun ServersList(
                         }
                     }
                     items(servers, key = { it.id }, contentType = { "server" }) { s ->
-                        val ping by remember(s.id) { derivedStateOf { pings[s.id] } }
+                        val ping by remember(controller, s.id) { derivedStateOf { pings[s.id] } }
+                        val pending by remember(controller, s.id) { derivedStateOf { s.id in pinging } }
                         ServerRow(
-                            s, s.id == selected, ping, s.id in pinging, s.id in favorites, controller,
+                            s, s.id == selected, ping, pending, s.id in favorites, controller,
                             Modifier.animateItem(), showFlag = false,
                         ) { pick(s) }
                     }
@@ -300,7 +312,7 @@ private fun ServersList(
 }
 
 /** Reserve rows stay under their own country headers; the core still uses its full group tree. */
-private fun List<ProxyGroupInfo>.withoutReserveRows(reserves: Set<String>): List<ProxyGroupInfo> {
+internal fun List<ProxyGroupInfo>.withoutReserveRows(reserves: Set<String>): List<ProxyGroupInfo> {
     if (reserves.isEmpty()) return this
     val reserveSelectors = filter { it.selectable && it.members.isNotEmpty() && reserves.containsAll(it.members) }
         .mapTo(mutableSetOf()) { it.name }
@@ -314,8 +326,7 @@ private fun List<ProxyGroupInfo>.withoutReserveRows(reserves: Set<String>): List
 private fun SearchField(value: String, onChange: (String) -> Unit, modifier: Modifier) {
     val c = Ghost.colors
     Row(
-        modifier.height(44.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface2)
-            .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(horizontal = 12.dp),
+        modifier.height(44.dp).plate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Search, null, tint = c.ink3, modifier = Modifier.size(18.dp), shadow = false)
@@ -447,8 +458,7 @@ private fun BestRow(server: Server, ms: Long?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = LocalListPad.current, vertical = 4.dp)
             .pressScale(interaction, 0.97f, hover = 1.015f)
-            .clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
-            .background(c.surface2)
+            .plate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
             .spotlight(c.accent, 180.dp)
             .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
             .hoverSound().clickable(interaction, null, onClick = onClick)

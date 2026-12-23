@@ -1,5 +1,7 @@
 package app.ghostly.ui
 
+import app.ghostly.ui.components.dialogPlate
+import app.ghostly.ui.components.insetPlate
 import app.ghostly.ui.components.pageFade
 import app.ghostly.ui.components.hoverSound
 import androidx.compose.animation.AnimatedContent
@@ -183,8 +185,9 @@ fun GhostlyApp(controller: GhostlyController) {
         ?: settings.customAccent.takeIf { it != 0L }
         ?: design.accentArgb()?.takeIf { settings.accent == app.ghostly.core.model.ThemeAccent.GHOST } ?: settings.accent.argb
     // One clock for every looping decoration, paused while the app is off screen (see Ambient.kt).
+    val glassBackdrop = remember { app.ghostly.ui.components.LakeGlass() }
     val ambientTime = app.ghostly.ui.components.rememberAmbientClock(frameSync = !controller.platform.isDesktop)
-    GhostlyTheme(accent, settings.reduceMotion, protected = state is VpnState.Connected) { androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAmbientTime provides ambientTime, app.ghostly.ui.components.LocalHaptic provides { controller.haptic(app.ghostly.core.vpn.Haptic.TICK) }, app.ghostly.ui.components.LocalHapticOf provides { k -> controller.haptic(k) }, app.ghostly.ui.components.LocalHoverSound provides { controller.hoverSound() }, app.ghostly.ui.theme.LocalDesign provides design, androidx.compose.ui.platform.LocalLayoutDirection provides if (app.ghostly.i18n.L10n.isRtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
+    GhostlyTheme(accent, settings.reduceMotion, protected = state is VpnState.Connected) { androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalLakeGlass provides glassBackdrop, app.ghostly.ui.components.LocalAmbientTime provides ambientTime, app.ghostly.ui.components.LocalHaptic provides { controller.haptic(app.ghostly.core.vpn.Haptic.TICK) }, app.ghostly.ui.components.LocalHapticOf provides { k -> controller.haptic(k) }, app.ghostly.ui.components.LocalHoverSound provides { controller.hoverSound() }, app.ghostly.ui.theme.LocalDesign provides design, androidx.compose.ui.platform.LocalLayoutDirection provides if (app.ghostly.i18n.L10n.isRtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
         // GHOSTLY_DEMO=tab:<NAME> (screenshots) opens on that tab.
         var tab by rememberSaveable {
             mutableStateOf(controller.platform.demo?.takeIf { it.startsWith("tab:") }?.removePrefix("tab:")?.let { d -> Tab.entries.firstOrNull { it.name == d } } ?: Tab.HOME)
@@ -333,7 +336,9 @@ fun GhostlyApp(controller: GhostlyController) {
                             transitionSpec = { travelSpec() },
                             modifier = Modifier.fillMaxSize().predictiveCard(tabPeek, app.ghostly.ui.screens.peekBrush()),
                         ) { t ->
-                            androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (t == tab)) {
+                            androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (t == tab),
+                                app.ghostly.ui.components.LocalAmbientTime provides rememberTravelDecorClock(heading, t != tab, controller.platform.isDesktop),
+                            ) {
                             Box(Modifier.fillMaxSize().travel(this@AnimatedContent, heading, leaving = t != tab), contentAlignment = Alignment.TopCenter) {
                                 Box(Modifier.widthIn(max = 620.dp).fillMaxSize()) {
                                     when (t) {
@@ -396,8 +401,7 @@ fun GhostlyApp(controller: GhostlyController) {
             if (wideLayout) {
                 Dialog(onDismissRequest = { subOpen = null }) {
                     Box(
-                        Modifier.widthIn(max = 520.dp).heightIn(max = 760.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.card)).background(Ghost.colors.surface1)
-                            .border(1.dp, Ghost.colors.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.card))
+                        Modifier.widthIn(max = 520.dp).heightIn(max = 760.dp).dialogPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.card))
                             .padding(top = 24.dp),
                     ) { app.ghostly.ui.screens.SubscriptionPage(controller, id, onAdd = subNav.add, onClose = { subOpen = null }) }
                 }
@@ -405,15 +409,15 @@ fun GhostlyApp(controller: GhostlyController) {
                 ModalBottomSheet(
                     onDismissRequest = { subOpen = null },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                    containerColor = Ghost.colors.surface1, scrimColor = Color.Black.copy(alpha = 0.6f),
+                    modifier = Modifier.dialogPlate(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
+                    containerColor = Color.Transparent, scrimColor = Color.Black.copy(alpha = 0.6f),
                 ) { app.ghostly.ui.screens.SubscriptionPage(controller, id, onAdd = subNav.add, onClose = { subOpen = null }) }
             }
         }
         if (addOpen && wideLayout) {
             Dialog(onDismissRequest = { addOpen = false }) {
                 Box(
-                    Modifier.widthIn(max = 520.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.card)).background(Ghost.colors.surface1)
-                        .border(1.dp, Ghost.colors.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.card))
+                    Modifier.widthIn(max = 520.dp).dialogPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.card))
                         .padding(top = 24.dp),
                 ) { AddSheet(controller) { addOpen = false } }
             }
@@ -421,7 +425,8 @@ fun GhostlyApp(controller: GhostlyController) {
             ModalBottomSheet(
                 onDismissRequest = { addOpen = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = Ghost.colors.surface1, scrimColor = Color.Black.copy(alpha = 0.6f),
+                modifier = Modifier.dialogPlate(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
+                    containerColor = Color.Transparent, scrimColor = Color.Black.copy(alpha = 0.6f),
             ) { AddSheet(controller) { addOpen = false } }
         }
     }
@@ -526,8 +531,7 @@ private fun BoxScope.PickerSheet(
             Modifier.align(Alignment.BottomCenter).widthIn(max = 620.dp).fillMaxWidth()
                 .height(with(androidx.compose.ui.platform.LocalDensity.current) { full.toDp() })
                 .graphicsLayer { translationY = off }
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(Ghost.colors.surface1)
+                .dialogPlate(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 // Taps on the panel itself must not fall through to the scrim.
                 .hoverSound().clickable(remember { MutableInteractionSource() }, null) {}
                 .nestedScroll(connection),
@@ -589,6 +593,31 @@ internal fun <T : Enum<T>> rememberPageMove(to: T): PageMove {
 }
 
 /**
+ * A fully faded outgoing page remains alive for interruption and state retention. Stop only
+ * its decorative redraws; on return give it the original live clock (including elapsed time).
+ * Never read the live clock in composition on each tick, including when capturing a frozen value.
+ */
+@Composable
+internal fun rememberTravelDecorClock(move: PageMove, leaving: Boolean, desktop: Boolean): androidx.compose.runtime.State<Long> {
+    val live = app.ghostly.ui.components.LocalAmbientTime.current
+    if (!desktop) return live
+    val invisible by remember(leaving, move) {
+        androidx.compose.runtime.derivedStateOf {
+            leaving && move.progress.value >= PAGE_FADE_START + PAGE_FADE_SPAN && pageIncomingAlpha(move.progress.value) >= 1f
+        }
+    }
+    return remember(live, invisible) {
+        if (invisible) androidx.compose.runtime.mutableLongStateOf(
+            androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { live.value },
+        ) else live
+    }
+}
+
+private const val PAGE_FADE_START = 0.06f
+private const val PAGE_FADE_SPAN = 0.72f
+private fun pageIncomingAlpha(p: Float) = smootherstep(((p - PAGE_FADE_START) / PAGE_FADE_SPAN).coerceIn(0f, 1f))
+
+/**
  * Tabs bring no transition of their own: [travel] moves them. The leaving page is held for the whole turn by
  * an exit that changes nothing (a scale to 1) and lasts as long as the travel.
  */
@@ -628,7 +657,7 @@ internal fun Modifier.travel(scope: androidx.compose.animation.AnimatedVisibilit
         // One clock for both pages: 0 when the change starts, 1 when it is over.
         val p = move.progress.value
         val blurMax = 10.dp.toPx()
-        val incoming = smootherstep(((p - 0.06f) / 0.72f).coerceIn(0f, 1f))
+        val incoming = pageIncomingAlpha(p)
         if (reduce) {
             alpha = if (leaving) 1f - incoming else incoming
             return@graphicsLayer
@@ -804,8 +833,7 @@ private fun AddSheet(controller: GhostlyController, close: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface3)
-                .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(14.dp),
+            Modifier.fillMaxWidth().insetPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(14.dp),
         ) {
             if (text.isEmpty()) Text(tr("https://… или vless://…"), style = MaterialTheme.typography.bodyMedium, color = c.ink3)
             BasicTextField(
@@ -827,9 +855,7 @@ private fun SourceTile(label: String, icon: ImageVector, modifier: Modifier, onC
     val c = Ghost.colors
     val interaction = remember { MutableInteractionSource() }
     Column(
-        modifier.pressScale(interaction, 0.95f).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
-            .background(c.surface2)
-            .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
+        modifier.pressScale(interaction, 0.95f).plate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
             .hoverSound().clickable(interaction, null, onClick = onClick).padding(vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

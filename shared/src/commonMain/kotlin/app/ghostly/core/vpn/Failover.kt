@@ -76,6 +76,14 @@ object Failover {
             )
     }
 
+    /** Shared by the primary guard and isolated local SOCKS guards; never compare reserves in the same batch. */
+    fun batches(pool: List<Server>, failed: Server?, pings: Map<String, Ping>, penalties: Map<String, Long>, now: Long): List<List<Server>> {
+        val candidates = pool.filter { it.canPing && it.name != failed?.name }
+        val ordered = rank(candidates, failed, pings, penalties, now)
+            .ifEmpty { rank(candidates, failed, pings, emptyMap(), now) }
+        return ordered.groupBy { it.autoPriority }.values.flatMap { it.chunked(BATCH) }
+    }
+
     /** 0 fresh and working, 1 working a while ago, 2 never measured or long ago failed, 3 failing right now. */
     private fun health(p: Ping?, now: Long): Int {
         val fresh = p != null && now - p.at <= FRESH_MS

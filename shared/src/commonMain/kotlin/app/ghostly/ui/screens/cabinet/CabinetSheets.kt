@@ -1,5 +1,7 @@
 package app.ghostly.ui.screens.cabinet
 
+import app.ghostly.ui.components.plate
+import app.ghostly.ui.components.dialogPlate
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -114,8 +116,7 @@ internal fun CabinetSheetHost(controller: GhostlyController, sheet: CabSheet, wi
     if (wide) {
         Dialog(onDismissRequest = onClose) {
             Column(
-                Modifier.widthIn(max = 520.dp).heightIn(max = 760.dp).clip(RoundedCornerShape(Radius.card)).background(c.surface1)
-                    .border(1.dp, c.hairline, RoundedCornerShape(Radius.card))
+                Modifier.widthIn(max = 520.dp).heightIn(max = 760.dp).dialogPlate(RoundedCornerShape(Radius.card))
                     .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 20.dp),
                 content = body,
             )
@@ -124,7 +125,8 @@ internal fun CabinetSheetHost(controller: GhostlyController, sheet: CabSheet, wi
         ModalBottomSheet(
             onDismissRequest = onClose,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface1, scrimColor = Color.Black.copy(alpha = 0.6f),
+            modifier = Modifier.dialogPlate(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
+            containerColor = Color.Transparent, scrimColor = Color.Black.copy(alpha = 0.6f),
         ) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()
@@ -292,7 +294,7 @@ private fun PlanPicker(controller: GhostlyController, st: CabinetState, sub: Cab
     if (st.auth && st.balance > 0) {
         Spacer(Modifier.height(12.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.tile)).background(c.surface2)
+            Modifier.fillMaxWidth().plate(RoundedCornerShape(Radius.tile))
                 .hoverSound().clickable { useBalance = !useBalance }.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -497,7 +499,7 @@ private fun DevicesSheet(controller: GhostlyController, subId: String, onClose: 
 private fun DeviceRow(d: Device, mine: Boolean, actions: @Composable ColumnScope.() -> Unit) {
     val c = Ghost.colors
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.tile)).background(c.surface2)
+        Modifier.fillMaxWidth().plate(RoundedCornerShape(Radius.tile))
             .border(1.dp, if (mine) c.accent.copy(alpha = 0.4f) else c.hairline, RoundedCornerShape(Radius.tile)).padding(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -600,7 +602,7 @@ private fun SessionsSheet(controller: GhostlyController, onClose: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         st.sessions.forEach { s ->
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.tile)).background(Ghost.colors.surface2).padding(14.dp),
+                Modifier.fillMaxWidth().plate(RoundedCornerShape(Radius.tile)).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -747,7 +749,7 @@ private fun TransferSheet(controller: GhostlyController, subId: String, onClose:
     } else {
         val code = l.substringAfter("xfer=", "").substringBefore('#').ifEmpty { null }
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.tile)).background(Ghost.colors.surface2).padding(14.dp),
+            Modifier.fillMaxWidth().plate(RoundedCornerShape(Radius.tile)).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(code ?: l, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

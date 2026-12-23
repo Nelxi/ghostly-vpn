@@ -59,6 +59,10 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
         }
+        jvmTest.dependencies {
+            // Headless pixel-equivalence checks use the desktop native raster backend, never a window.
+            runtimeOnly(compose.desktop.currentOs)
+        }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
         }
