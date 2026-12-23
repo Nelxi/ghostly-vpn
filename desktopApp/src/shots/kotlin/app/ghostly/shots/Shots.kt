@@ -166,11 +166,16 @@ private fun performancePreview(output: String, seconds: Int) {
                 val report = "frames=${sorted.size} meanMs=${intervals.average()} " +
                     "p50Ms=${percentile(0.50)} p95Ms=${percentile(0.95)} p99Ms=${percentile(0.99)} " +
                     "over25ms=${intervals.count { it > 25 }} over50ms=${intervals.count { it > 50 }} " +
-                    "cpuSeconds=${(cpuTimeNanos() - cpuStart) / 1e9}"
+                    "cpuSeconds=${(cpuTimeNanos() - cpuStart) / 1e9}" +
+                    " renderApi=${window.renderApi} displayHz=${window.graphicsConfiguration.device.displayMode.refreshRate}" +
+                    " over180Hz=${intervals.count { it > 1000.0 / 180 }} over120Hz=${intervals.count { it > 1000.0 / 120 }}" +
+                    " over60Hz=${intervals.count { it > 1000.0 / 60 }} warmupSeconds=5"
                 File(out, "frames.txt").writeText(report)
                 println(report)
-                val bounds = window.bounds
-                javax.imageio.ImageIO.write(java.awt.Robot().createScreenCapture(bounds), "png", File(out, "preview.png"))
+                if (java.lang.Boolean.getBoolean("ghostly.perf.screenshot")) {
+                    val bounds = window.bounds
+                    javax.imageio.ImageIO.write(java.awt.Robot().createScreenCapture(bounds), "png", File(out, "preview.png"))
+                }
                 exitApplication()
             }
             GhostlyApp(controller)

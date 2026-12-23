@@ -279,6 +279,7 @@ tasks.register<JavaExec>("performancePreview") {
     args("--performance", providers.gradleProperty("perfOutput").orElse(layout.buildDirectory.dir("performance").get().asFile.absolutePath).get())
     args(providers.gradleProperty("perfSeconds").orElse("25").get())
     systemProperty("ghostly.sky", "22:00")
+    systemProperty("ghostly.perf.screenshot", providers.gradleProperty("perfScreenshot").orElse("true").get())
     providers.gradleProperty("perfApi").orNull?.let { systemProperty("skiko.renderApi", it) }
     jvmArgs("-Xmx512m")
     providers.gradleProperty("perfJfr").orNull?.let {
