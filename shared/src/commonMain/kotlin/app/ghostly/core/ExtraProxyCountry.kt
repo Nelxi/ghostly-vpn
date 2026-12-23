@@ -1,5 +1,8 @@
 package app.ghostly.core
 
+import app.ghostly.core.model.ExtraProxy
+import app.ghostly.core.model.ExtraProxyKind
+import app.ghostly.core.model.Profile
 import app.ghostly.core.model.Server
 import app.ghostly.core.xray.XrayConfigBuilder
 import kotlinx.serialization.json.JsonArray
@@ -12,18 +15,9 @@ internal fun extraProxyCountryTarget(current: Server, candidates: List<Server>):
     return candidates.firstOrNull { it.connectionKind() == kind }
 }
 
-private data class ConnectionKind(
-    val protocol: String,
-    val network: String,
-    val security: String,
-    val flow: String,
-    val whitelist: Boolean,
-    val reserve: Boolean,
-)
-
 private fun JsonObject?.text(key: String): String? = (this?.get(key) as? JsonPrimitive)?.content
 
-private fun Server.connectionKind(): ConnectionKind {
+internal fun Server.connectionKind(): ExtraProxyKind {
     val outbound = XrayConfigBuilder.proxyOutbound(this)
     val stream = outbound?.get("streamSettings") as? JsonObject
     val settings = outbound?.get("settings") as? JsonObject
@@ -31,12 +25,34 @@ private fun Server.connectionKind(): ConnectionKind {
     val users = (peer?.get("users") ?: settings?.get("users")) as? JsonArray
     val user = users?.firstOrNull() as? JsonObject
     val network = (stream.text("network") ?: transport ?: "tcp").lowercase()
-    return ConnectionKind(
+    return ExtraProxyKind(
         protocol = (outbound.text("protocol") ?: protocol).lowercase(),
         network = if (network == "raw") "tcp" else network,
         security = (stream.text("security") ?: security ?: "none").lowercase(),
-        flow = user.text("flow").orEmpty().lowercase(),
+        flow = (user.text("flow") ?: settings.text("flow")).orEmpty().lowercase(),
         whitelist = isWhitelist,
         reserve = isPublicReserve,
     )
+}
+
+/** The exit shown by the server list, not the ingress flag of a managed cascade. */
+fun Server.exitCountryFlag(): String? =
+    if ((config?.get("meta") as? JsonObject).text("routeMode") == "moscow" || name.trimStart().startsWith("🇷🇺 🤝 "))
+        countryFlags.findAll(name).lastOrNull()?.value else countryFlags.find(name)?.value
+
+private val countryFlags = Regex("""[\x{1F1E6}-\x{1F1FF}]{2}""")
+
+/** Never widen country, transport, pool or provider when an anchored row disappears. */
+internal fun ExtraProxy.permittedServers(profiles: List<Profile>): List<Server> {
+    val profile = profiles.singleOrNull { it.id == profileId } ?: return emptyList()
+    val kind = autoKind ?: return emptyList()
+    val country = autoCountry ?: return emptyList()
+    return profile.servers.filter {
+        !it.isAuto && it.mihomo == null && it.exitCountryFlag() == country &&
+            XrayConfigBuilder.proxyOutbound(it) != null && it.connectionKind() == kind
+    }.let { pool ->
+        // No conflicting duplicate IDs may be addressed by policy or by an internal SOCKS account.
+        val counts = pool.groupingBy { it.id }.eachCount()
+        pool.filter { it.id.isNotBlank() && counts[it.id] == 1 }
+    }
 }

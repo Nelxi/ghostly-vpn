@@ -1,5 +1,6 @@
 package app.ghostly.core.vpn
 
+import app.ghostly.core.model.ExtraProxy
 import app.ghostly.core.model.Server
 import kotlinx.coroutines.flow.StateFlow
 
@@ -15,6 +16,8 @@ class ExtraSocksSession(
     val generation: Long,
     val installed: Map<String, List<Server>>,
     val unavailable: Map<String, ExtraSocksReason> = emptyMap(),
+    /** Listener policy used at startup, without candidate/outbound secrets. Never log credentials. */
+    val configured: Map<String, ExtraProxy> = emptyMap(),
 )
 
 /** Data-plane control within the desktop process, not a network API. A new generation starts blocked. */
