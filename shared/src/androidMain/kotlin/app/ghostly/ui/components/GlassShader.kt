@@ -10,7 +10,7 @@ internal actual fun noteFirstGlassDraw(width: Int, height: Int) = Unit
 internal actual fun glassSceneEffect(rects: List<androidx.compose.ui.geometry.Rect>,density: Float): RenderEffect? {
     if(android.os.Build.VERSION.SDK_INT < 33) return null
     val shader=android.graphics.RuntimeShader(glassSceneShader(rects.size))
-    shader.setFloatUniform("panes",*rects.flatMap {listOf(it.left,it.top,it.right,it.bottom)}.toFloatArray())
+    shader.setFloatUniform("panes",rects.flatMap {listOf(it.left,it.top,it.right,it.bottom)}.toFloatArray())
     shader.setFloatUniform("dp",density)
     return android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"content").asComposeRenderEffect()
 }
