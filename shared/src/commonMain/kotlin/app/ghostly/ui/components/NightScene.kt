@@ -816,6 +816,9 @@ fun NightScene(
 
     var origin by remember { mutableStateOf(Offset.Zero) }
     val buffer = remember { AuroraBuffer() }
+    val skyStamp = remember { SkyPlateStamp() }
+    val hazePlate = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val nebulaPlate = androidx.compose.ui.graphics.rememberGraphicsLayer()
     // Keep the small aurora surface on the renderer: no software bitmap painting, texture uploads or
     // fresh native bitmaps for every pixel of a camera/resize animation. Compose owns their lifetime.
     val auroraLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
@@ -1081,21 +1084,23 @@ fun NightScene(
                 val haze = lerp(Color(0xFFC9D2E8), palette.halo, e)
                 val bandX = cx - yaw * w * 0.10f - par.x * 6.dp.toPx()
                 val bandY = sy(0.56f)
+                val len = w * 2.6f
+                val thick = 150.dp.toPx() * (0.8f + 0.2f * zoom)
+                val plateMode = skyStamp.mode(
+                    stable = !moving && !cam.chase, width = w, height = h, horizon = hz, sky = skyH,
+                    yaw = yaw, zoom = zoom, par = par.x, energy = e, stars = starK, density = density,
+                    palette = palette, direction = layoutDirection,
+                )
+                val plateSize = IntSize(ceil(w).toInt(), ceil(hz).toInt())
+                drawSkyPlate(hazePlate, plateMode, plateSize) {
+                    withTransform({ translate(bandX, bandY); rotate(-26f, Offset.Zero) }) {
+                        drawMilkyHaze(len, thick, haze, e, starK)
+                    }
+                }
                 withTransform({
                     translate(bandX, bandY)
                     rotate(-26f, Offset.Zero)
                 }) {
-                    val len = w * 2.6f
-                    val thick = 150.dp.toPx() * (0.8f + 0.2f * zoom)
-                    drawRect(
-                        Brush.verticalGradient(0f to Color.Transparent, 0.5f to haze.copy(alpha = (0.07f + 0.05f * e) * starK), 1f to Color.Transparent, startY = -thick, endY = thick),
-                        topLeft = Offset(-len / 2f, -thick), size = Size(len, thick * 2f),
-                    )
-                    val core = thick * 0.34f
-                    drawRect(
-                        Brush.verticalGradient(0f to Color.Transparent, 0.5f to haze.copy(alpha = (0.06f + 0.05f * e) * starK), 1f to Color.Transparent, startY = -core, endY = core),
-                        topLeft = Offset(-len / 2f, -core), size = Size(len, core * 2f),
-                    )
                     MILKY.forEach { m ->
                         val x = (m[0] - 0.5f) * len
                         if (x * 0.9f < -w * 1.5f || x > w * 1.5f) return@forEach
@@ -1103,17 +1108,19 @@ fun NightScene(
                         drawCircle(Color.White.copy(alpha = ((0.10f + 0.30f * m[2]) * tw * (0.7f + 0.3f * e) * starK).coerceIn(0f, 0.9f)), (0.35f + 0.55f * m[2]).dp.toPx(), Offset(x, m[1] * thick * 0.9f))
                     }
                 }
-                fun nebula(xw: Float, f: Float, rDp: Float, c: Color, a: Float) {
-                    val x = sx(xw, DEPTH_MOON)
-                    val y = sy(f)
-                    val r = rDp.dp.toPx() * zoom
-                    if (x < -r || x > w + r) return
-                    drawCircle(Brush.radialGradient(listOf(c.copy(alpha = a * starK), Color.Transparent), Offset(x, y), r), r, Offset(x, y))
+                drawSkyPlate(nebulaPlate, plateMode, plateSize) {
+                    fun nebula(xw: Float, f: Float, rDp: Float, c: Color, a: Float) {
+                        val x = sx(xw, DEPTH_MOON)
+                        val y = sy(f)
+                        val radius = rDp.dp.toPx() * zoom
+                        if (x < -radius || x > w + radius) return
+                        drawSkyNebula(x, y, radius, c, a * starK)
+                    }
+                    nebula(0.20f, 0.70f, 200f, lerp(Color(0xFFAEB8D6), palette.halo, e), 0.035f + 0.075f * e)
+                    nebula(0.92f, 0.42f, 170f, lerp(Color(0xFFB9B2D6), hsv(palette.hue - 55f, 0.5f, 1f), e), 0.03f + 0.065f * e)
+                    nebula(1.85f, 0.62f, 210f, lerp(Color(0xFFAEB8D6), hsv(palette.hue + 40f, 0.5f, 1f), e), 0.03f + 0.07f * e)
+                    nebula(2.9f, 0.5f, 190f, lerp(Color(0xFFB4BCD8), palette.halo, e), 0.03f + 0.07f * e)
                 }
-                nebula(0.20f, 0.70f, 200f, lerp(Color(0xFFAEB8D6), palette.halo, e), 0.035f + 0.075f * e)
-                nebula(0.92f, 0.42f, 170f, lerp(Color(0xFFB9B2D6), hsv(palette.hue - 55f, 0.5f, 1f), e), 0.03f + 0.065f * e)
-                nebula(1.85f, 0.62f, 210f, lerp(Color(0xFFAEB8D6), hsv(palette.hue + 40f, 0.5f, 1f), e), 0.03f + 0.07f * e)
-                nebula(2.9f, 0.5f, 190f, lerp(Color(0xFFB4BCD8), palette.halo, e), 0.03f + 0.07f * e)
             }
 
             // ---- the moon: it shoots rays now and then, its path lies on the water
