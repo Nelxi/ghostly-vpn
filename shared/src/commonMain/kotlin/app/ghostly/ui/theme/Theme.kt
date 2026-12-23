@@ -44,7 +44,7 @@ data class GhostColors(
     val ink2: Color = Color(0xFFD8D1E6),
     val ink3: Color = Color(0xFFCBC4DA),
     /** Quiet icons: the dock's other tabs, chevrons. */
-    val ink4: Color = Color(0xFFBEB9CC),
+    val ink4: Color = Color(0xFFC5C0D3),
     val accent: Color = Color(0xFFA88DFF),
     val accent2: Color = Color(0xFF7C5CF0),
     val accentInk: Color = Color(0xFF150A2C),
@@ -80,7 +80,7 @@ val greyNight = GhostColors(
     ink = Color(0xFFEEF0F4),
     ink2 = Color(0xFFD3D6E0),
     ink3 = Color(0xFFC1C8D5),
-    ink4 = Color(0xFFB8BDCB),
+    ink4 = Color(0xFFBEC3D1),
     surface1 = Color(0xFF101116),
     surface2 = Color(0xFF18191F),
     surface3 = Color(0xFF202229),

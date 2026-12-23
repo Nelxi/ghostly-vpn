@@ -718,6 +718,7 @@ fun NightScene(
     val crystal = remember { snowCrystal(96) }
     val stage = app.ghostly.ui.stage.LocalStage.current
     val time = LocalAmbientTime.current
+    val glassBackdrop = LocalLakeGlass.current ?: remember { LakeGlass() }
     val palette = remember(c.accent) { NightPalette(c.accent) }
     val rig = night.rig
     val scope = rememberCoroutineScope()
@@ -816,7 +817,7 @@ fun NightScene(
             },
     ) {
         // Its own layer: the scene ticks every frame, the interface above it is not redrawn for that.
-        Canvas(
+        LakeSceneCanvas(
             Modifier.fillMaxSize().graphicsLayer {
                 val p = if (cam.pending) 0f else move.value
                 if (p >= 1f || reduce) return@graphicsLayer
@@ -828,7 +829,7 @@ fun NightScene(
                 scaleX = z; scaleY = z
                 val blur = 5.dp.toPx() * bump * (1f - k)
                 renderEffect = if (blur > 0.5f) androidx.compose.ui.graphics.BlurEffect(blur, blur, androidx.compose.ui.graphics.TileMode.Clamp) else null
-            },
+            }, glassBackdrop, time,
         ) {
             val now = time.value
             val w = size.width
@@ -1801,6 +1802,6 @@ fun NightScene(
             snow(2)
             rainLayer(1)
         }
-        content()
+        androidx.compose.runtime.CompositionLocalProvider(LocalLakeGlass provides glassBackdrop) { content() }
     }
 }
