@@ -3,6 +3,10 @@ package app.ghostly.core
 import app.ghostly.core.link.LinkParser
 import app.ghostly.core.link.decodeBase64Lenient
 import app.ghostly.core.link.percentDecode
+import app.ghostly.core.model.ExtraProxy
+import app.ghostly.core.model.ExtraProxyMode
+import app.ghostly.core.vpn.ExtraSocksReason
+import app.ghostly.core.vpn.ExtraSocksStatus
 import app.ghostly.core.model.AppSettings
 import app.ghostly.core.model.Ping
 import app.ghostly.core.model.PingMethod
@@ -307,7 +311,14 @@ class GhostlyController(
 
     private suspend fun startBackend(server: Server, settings: AppSettings) {
         connectStarted = server to now()
-        backend.connect(server, settings)
+        val auto = settings.extraProxies.any { it.enabled && it.mode == ExtraProxyMode.FAILOVER }
+        // Keep private candidates out of the stored settings/reconnect key, even when a subscription changes.
+        val startup = if (!auto) settings else settings.copy(extraProxies = settings.extraProxies.map { x ->
+            if (x.mode != ExtraProxyMode.FAILOVER) x else x.copy(outbound = null,
+                autoCandidates = if (x.enabled && extraAutoUnsupported(x, settings, isWindows(), backend.extraSocks != null) == null)
+                    x.permittedServers(_profiles.value) else emptyList())
+        })
+        backend.connect(server, startup)
     }
 
     /** The connect in progress and when it began: its outcome goes into the quality reports. */
@@ -325,6 +336,12 @@ class GhostlyController(
             if (ours) platform.networkType().name else null
         }
     }
+
+    private fun isWindows() = platform.isDesktop && platform.os.equals("Windows", ignoreCase = true)
+    private val extraSupervisor by lazy {
+        ExtraSocksSupervisor(scope, backend.extraSocks, isWindows(), { _settings.value }, { _profiles.value }, { _pings.value }, ::now)
+    }
+    val extraProxyStatus: StateFlow<Map<String, ExtraSocksStatus>> get() = extraSupervisor.status
 
     init {
         // 0.2.1 switched everyone to mihomo; Xray is the default again — move back once, later choices stick.
@@ -349,6 +366,7 @@ class GhostlyController(
         }
         // Extra proxy bindings are durable; their provider credentials only live in the protected profiles.
         syncExtraProxies()
+        extraSupervisor.refresh()
         if (_settings.value.extraProxies.isNotEmpty()) store.save(SETTINGS, AppSettings.serializer(), _settings.value)
         scope.launch {
             backend.state.collect { s ->
@@ -1669,14 +1687,10 @@ class GhostlyController(
      * does. These probes are for failover, independent of the measurement selected for the list.
      */
     private suspend fun pickReplacement(cur: Server, pool: List<Server>, firstBatchOnly: Boolean = false): Pick {
-        val candidates = pool.filter { it.canPing && it.name != cur.name }
-        // Everyone failed lately (a long outage): measure them all again rather than guess.
-        val ranked = app.ghostly.core.vpn.Failover.rank(candidates, cur, _pings.value, failedAt.value, now())
-            .ifEmpty { app.ghostly.core.vpn.Failover.rank(candidates, cur, _pings.value, emptyMap(), now()) }
-        if (ranked.isEmpty()) return Pick(null, measured = false)
+        val batches = app.ghostly.core.vpn.Failover.batches(pool, cur, _pings.value, failedAt.value, now())
+        if (batches.isEmpty()) return Pick(null, measured = false)
         val url = _settings.value.let { it.pingUrlOf(it.core) }
         var measured = false
-        val batches = ranked.groupBy { it.autoPriority }.values.flatMap { it.chunked(app.ghostly.core.vpn.Failover.BATCH) }
         for (batch in batches) {
             val got = MutableStateFlow<Map<String, Long>>(emptyMap())
             // Not a child: a probe blocked in a socket can't be cut short, and waiting for it is what the
@@ -1765,6 +1779,9 @@ class GhostlyController(
         if (after == before) return
         if (before.qualityReports != after.qualityReports) quality.setEnabled(after.qualityReports)
         _settings.value = after
+        if ((before.extraProxies.any { it.mode == ExtraProxyMode.FAILOVER } || after.extraProxies.any { it.mode == ExtraProxyMode.FAILOVER }) &&
+            (before.extraProxies != after.extraProxies || before.allowLan != after.allowLan || before.core != after.core ||
+                before.pingUrlOf(before.core) != after.pingUrlOf(after.core))) extraSupervisor.refresh()
         app.ghostly.core.vpn.Probe.method = after.pingMethodOf(after.core)
         store.save(SETTINGS, AppSettings.serializer(), after)
         if (before.startOnBoot != after.startOnBoot) runCatching { platform.setStartOnBoot(after.startOnBoot) }
@@ -1847,6 +1864,8 @@ class GhostlyController(
     // ------------------------------------------------------------------ persistence
 
     private fun saveProfiles() {
+        // Do not wait on disk I/O or for the next guard tick to revoke a removed/rotated candidate.
+        if (_settings.value.extraProxies.any { it.mode == ExtraProxyMode.FAILOVER }) extraSupervisor.refresh()
         profileStore.save(_profiles.value)
         syncExtraProxies()
     }
@@ -1878,6 +1897,36 @@ class GhostlyController(
     /** The server an additional proxy is bound to, if its subscription still has it. */
     fun extraProxyServer(x: app.ghostly.core.model.ExtraProxy): Server? =
         _profiles.value.firstOrNull { it.id == x.profileId }?.servers?.firstOrNull { it.name == x.serverName }
+
+    fun extraProxyFailoverUnavailable(x: ExtraProxy): ExtraSocksReason? {
+        extraAutoUnsupported(x, _settings.value, isWindows(), backend.extraSocks != null)?.let { return it }
+        if (x.mode == ExtraProxyMode.FAILOVER && x.autoCountry != null && x.autoKind != null) return null
+        val anchor = extraProxyServer(x) ?: return ExtraSocksReason.SELECT_SERVER
+        if (anchor.isAuto || anchor.mihomo != null || app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(anchor) == null)
+            return ExtraSocksReason.UNSUPPORTED_CONFIG
+        return if (anchor.exitCountryFlag() == null) ExtraSocksReason.UNKNOWN_COUNTRY else null
+    }
+
+    /** Explicit mode changes can rebuild listeners. Automatic winner changes never call updateSettings(). */
+    fun setExtraProxyMode(id: String, mode: ExtraProxyMode): Boolean {
+        val x = _settings.value.extraProxies.firstOrNull { it.id == id } ?: return false
+        if (mode == x.mode) return true
+        if (mode == ExtraProxyMode.FAILOVER && extraProxyFailoverUnavailable(x) != null) return false
+        val anchor = extraProxyServer(x)
+        val next = when (mode) {
+            ExtraProxyMode.MANUAL -> x.copy(mode = mode, autoCountry = null, autoKind = null, autoCandidates = emptyList(),
+                outbound = anchor?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) })
+            ExtraProxyMode.FAILOVER -> {
+                val server = anchor ?: return false
+                x.copy(mode = mode, autoCountry = server.exitCountryFlag() ?: return false, autoKind = server.connectionKind(),
+                    outbound = null, autoCandidates = emptyList())
+            }
+        }
+        // Never overwrite another edit that landed after the anchor was resolved.
+        if (_settings.value.extraProxies.firstOrNull { it.id == id } != x) return false
+        updateExtraProxy(id) { if (it == x) next else it }
+        return _settings.value.extraProxies.firstOrNull { it.id == id } == next
+    }
 
     /** A new additional proxy: the next free port, no password, a random regular server to start with. */
     fun addExtraProxy() {
@@ -1912,7 +1961,9 @@ class GhostlyController(
         updateSettings { s -> s.copy(extraProxies = s.extraProxies.map { x ->
             if (x.id !in ids) x else {
                 val old = extraProxyServer(x)
-                val target = old?.let {
+                val target = if (x.mode == ExtraProxyMode.FAILOVER) {
+                    x.copy(autoCountry = flag).permittedServers(_profiles.value).firstOrNull()
+                } else old?.let {
                     extraProxyCountryTarget(it, candidates.sortedBy { candidate -> profileOf(candidate.id)?.id != x.profileId })
                 }
                 if (target == null) {
@@ -1928,18 +1979,26 @@ class GhostlyController(
         s.copy(extraProxies = s.extraProxies.map { if (it.id in ids) it.copy(enabled = enabled) else it })
     }
 
-    private fun bound(x: app.ghostly.core.model.ExtraProxy, server: Server?) = x.copy(
-        profileId = server?.let { profileOf(it.id)?.id },
-        serverName = server?.name,
-        outbound = server?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) },
-    )
+    private fun bound(x: ExtraProxy, server: Server?): ExtraProxy {
+        if (x.mode == ExtraProxyMode.FAILOVER) {
+            val target = server ?: return x
+            val provider = _profiles.value.singleOrNull { p -> p.id == x.profileId && target in p.servers } ?: return x
+            val exit = target.exitCountryFlag() ?: return x
+            return x.copy(profileId = provider.id, serverName = target.name, autoCountry = exit, autoKind = target.connectionKind(), outbound = null)
+        }
+        return x.copy(
+            profileId = server?.let { profileOf(it.id)?.id },
+            serverName = server?.name,
+            outbound = server?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) },
+        )
+    }
 
     /** Subscriptions changed: the additional proxies follow their servers' new keys and addresses. */
     private fun syncExtraProxies() {
         if (_settings.value.extraProxies.isEmpty()) return
         updateSettings { s ->
             s.copy(extraProxies = s.extraProxies.map { x ->
-                if (x.serverName == null) x
+                if (x.mode == ExtraProxyMode.FAILOVER || x.serverName == null) x
                 else x.copy(outbound = extraProxyServer(x)?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) })
             })
         }

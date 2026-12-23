@@ -18,7 +18,7 @@ enum class ExtraProxyMode { MANUAL, FAILOVER }
 @Serializable
 data class ExtraProxyKind(
     val protocol: String, val network: String, val security: String, val flow: String,
-    val whitelist: Boolean, val reserve: Boolean,
+    val whitelist: Boolean, val reserve: Boolean, val routeFamily: String = "direct",
 )
 
 /**

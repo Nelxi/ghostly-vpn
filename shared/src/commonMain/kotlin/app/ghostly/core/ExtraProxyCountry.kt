@@ -11,13 +11,13 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** Country changes preserve the actual connection type; absence is not permission to change it. */
 internal fun extraProxyCountryTarget(current: Server, candidates: List<Server>): Server? {
-    val kind = current.connectionKind()
-    return candidates.firstOrNull { it.connectionKind() == kind }
+    val kind = current.connectionKind(strict = false)
+    return candidates.firstOrNull { it.connectionKind(strict = false) == kind }
 }
 
 private fun JsonObject?.text(key: String): String? = (this?.get(key) as? JsonPrimitive)?.content
 
-internal fun Server.connectionKind(): ExtraProxyKind {
+internal fun Server.connectionKind(strict: Boolean = true): ExtraProxyKind {
     val outbound = XrayConfigBuilder.proxyOutbound(this)
     val stream = outbound?.get("streamSettings") as? JsonObject
     val settings = outbound?.get("settings") as? JsonObject
@@ -29,9 +29,11 @@ internal fun Server.connectionKind(): ExtraProxyKind {
         protocol = (outbound.text("protocol") ?: protocol).lowercase(),
         network = if (network == "raw") "tcp" else network,
         security = (stream.text("security") ?: security ?: "none").lowercase(),
-        flow = (user.text("flow") ?: settings.text("flow")).orEmpty().lowercase(),
+        flow = (user.text("flow") ?: (if (strict) settings.text("flow") else null)).orEmpty().lowercase(),
         whitelist = isWhitelist,
         reserve = isPublicReserve,
+        routeFamily = if (strict) (config?.get("meta") as? JsonObject).text("routeMode")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: (if (name.trimStart().startsWith("🇷🇺 🤝 ")) "cascade" else "direct") else "direct",
     )
 }
 
