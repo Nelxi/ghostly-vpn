@@ -1954,8 +1954,13 @@ class GhostlyController(
 
     /** One settings transaction for a whole selection: one persistence write and one delayed apply. */
     fun bindExtraProxies(ids: Set<String>, serverId: String) {
-        val target = extraProxyServers().firstOrNull { it.id == serverId } ?: return
-        updateSettings { s -> s.copy(extraProxies = s.extraProxies.map { if (it.id in ids) bound(it, target) else it }) }
+        val manualTarget by lazy { extraProxyServers().firstOrNull { it.id == serverId } }
+        updateSettings { s -> s.copy(extraProxies = s.extraProxies.map { x ->
+            if (x.id !in ids) x else {
+                val target = if (x.mode == ExtraProxyMode.FAILOVER) x.explicitAutoTarget(_profiles.value, serverId) else manualTarget
+                if (target == null) x else bound(x, target)
+            }
+        }) }
     }
 
     fun bindExtraProxyCountry(ids: Set<String>, flag: String) {

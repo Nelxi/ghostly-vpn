@@ -50,6 +50,17 @@ class ExtraSocksSupervisorTest {
         }
     }
 
+    @Test fun explicitAutoBindingResolvesRestoredIdOnlyInsideItsOwnProfileAndRefusesAmbiguity() {
+        val foreign = server("same", "DE foreign")
+        val own = server("same", "FI own")
+        val profiles = listOf(Profile("other", "Other", servers = listOf(foreign)), Profile("p", "Own", servers = listOf(own)))
+        val x = proxy("x", a)
+        assertSame(own, x.explicitAutoTarget(profiles, "same"))
+        assertNull(x.explicitAutoTarget(profiles.take(1), "same"))
+        assertNull(x.explicitAutoTarget(profiles + profiles.last(), "same"))
+        assertNull(x.explicitAutoTarget(listOf(profiles.last().copy(servers = listOf(own, own))), "same"))
+    }
+
     private val a = server("a")
     private val b = server("b")
     private val c = server("c")
