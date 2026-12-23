@@ -67,6 +67,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Windows regression tests
         run: ./gradlew :desktopApp:test --console=plain
+      - name: Render real glass review screens
+        run: ./gradlew :desktopApp:shots -Ponly=glass-qa -Psky=23:00 --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glass-review-screens
+          path: desktopApp/build/shots/*.png
       - name: Windows app image
         run: ./gradlew :desktopApp:createDistributable --console=plain
       - name: Installer tooling
@@ -172,7 +178,7 @@ jobs:
         run: python3 tools/release/assemble-all.py
       - name: Publish complete release
         run: |
-          gh release view v0.3.80 >/dev/null 2>&1 || gh release create v0.3.80 --target "$GITHUB_SHA" --title 'Ghostly 0.3.80' --notes 'Android, Windows, Linux and macOS 0.3.80.' --draft
+          gh release view v0.3.80 >/dev/null 2>&1 || gh release create v0.3.80 --target "$GITHUB_SHA" --title 'Ghostly 0.3.80' --notes-file docs/releases/0.3.80.md --draft
           gh release view v0.3.80 --json isDraft --jq .isDraft | grep -qx true
           gh release upload v0.3.80 out/* --clobber
           gh release edit v0.3.80 --draft=false --latest
@@ -190,6 +196,7 @@ jobs:
           HASH=$(sha256sum out/latest.json | cut -d' ' -f1)
           for ENDPOINT in "$NL_ENDPOINT" "$FI_ENDPOINT"; do
             read -r HOST PORT <<< "$ENDPOINT"
+            echo "::add-mask::$HOST"
             ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/release_key -p "$PORT" "root@$HOST" "0.3.80 $HASH"
           done
           curl -fsSL https://ghostlynex.fun/dl/latest.json -o public-latest.json
