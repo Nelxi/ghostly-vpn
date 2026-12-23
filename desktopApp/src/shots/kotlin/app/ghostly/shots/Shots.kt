@@ -56,6 +56,7 @@ private data class Shot(
     /** Extra pictures at these milliseconds (a filmstrip of a transition): <name>-<ms>.png. */
     val film: List<Long> = emptyList(),
     val features: Boolean = false,
+    val reducedMotion: Boolean = false,
 )
 
 private val SHOTS = listOf(
@@ -141,7 +142,10 @@ private fun performancePreview(output: String, seconds: Int) {
         else -> error("perfPosition must be default, top-left or top-right")
     }
     val dir = Files.createTempDirectory("ghostly-perf-").toFile()
-    val shot = Shot("performance", "HOME", desktop = true, vpn = "connected", demo = demo, features = seconds <= 0)
+    val vpn = System.getProperty("ghostly.perf.vpn", "connected")
+    require(vpn == "idle" || vpn == "connected") { "perfVpnState must be idle or connected" }
+    val reducedMotion = System.getProperty("ghostly.perf.reducedMotion", "false").toBooleanStrict()
+    val shot = Shot("performance", "HOME", desktop = true, vpn = vpn, demo = demo, features = seconds <= 0, reducedMotion = reducedMotion)
     seed(dir, shot)
     runBlocking { app.ghostly.i18n.L10n.load("ru") }
     val controller = GhostlyController(ShotPlatform(dir.absolutePath, shot.demo, true, if (shot.features) DemoStage() else null), ShotBackend(shot.vpn))
@@ -174,6 +178,7 @@ private fun performancePreview(output: String, seconds: Int) {
                 val start = System.nanoTime()
                 var last = 0L
                 var cpuStart = 0L
+                var fromEpochMs = 0L
                 var nextVisibilitySample = 0L
                 var samples = 0
                 var focused = 0
@@ -185,7 +190,10 @@ private fun performancePreview(output: String, seconds: Int) {
                 while (System.nanoTime() - start < seconds.coerceAtLeast(10) * 1_000_000_000L) {
                     androidx.compose.runtime.withFrameNanos { now ->
                         if (System.nanoTime() - start >= 5_000_000_000L) {
-                            if (cpuStart == 0L) cpuStart = cpuTimeNanos()
+                            if (fromEpochMs == 0L) {
+                                fromEpochMs = System.currentTimeMillis()
+                                cpuStart = cpuTimeNanos()
+                            }
                             // Sample our own window twice per second, never inspect other windows. A window
                             // can be "showing" and still be occluded; these fields do not measure display presents.
                             if (now >= nextVisibilitySample) {
@@ -214,6 +222,7 @@ private fun performancePreview(output: String, seconds: Int) {
                     " renderApi=${window.renderApi} displayHz=${window.graphicsConfiguration.device.displayMode.refreshRate}" +
                     " over180Hz=${intervals.count { it > 1000.0 / 180 }} over120Hz=${intervals.count { it > 1000.0 / 120 }}" +
                     " over60Hz=${intervals.count { it > 1000.0 / 60 }} warmupSeconds=5" +
+                    " fromEpochMs=$fromEpochMs toEpochMs=${System.currentTimeMillis()} vpn=$vpn reducedMotion=$reducedMotion" +
                     " demo=$demo focusable=$focusable windowSamples=$samples focused=$focused showing=$showing minimized=$minimized" +
                     " clientAwtUnits=${clientWidth}x${clientHeight} sizeChanges=$sizeChanges dpiScale=${window.graphicsConfiguration.defaultTransform.scaleX}"
                 File(out, "frames.txt").writeText(report)
@@ -267,7 +276,7 @@ private fun seed(dir: File, shot: Shot) {
     val store = FileStore(dir.absolutePath)
     store.save(
         "settings.json", AppSettings.serializer(),
-        AppSettings(autoUpdateSubs = false, autoCheckUpdates = false, autoInstallUpdates = false, autoConnect = false, stageMode = shot.features, language = "ru"),
+        AppSettings(autoUpdateSubs = false, autoCheckUpdates = false, autoInstallUpdates = false, autoConnect = false, stageMode = shot.features, reduceMotion = shot.reducedMotion, language = "ru"),
     )
     if (!shot.onboarded) return
     val now = System.currentTimeMillis()

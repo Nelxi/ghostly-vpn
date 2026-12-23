@@ -287,10 +287,13 @@ tasks.register<JavaExec>("performancePreview") {
     systemProperty("ghostly.perf.focusable", providers.gradleProperty("perfFocusable").orElse("true").get())
     systemProperty("ghostly.perf.position", providers.gradleProperty("perfPosition").orElse("default").get())
     systemProperty("ghostly.perf.scenario", providers.gradleProperty("perfScenario").orElse("default").get())
+    systemProperty("ghostly.perf.reducedMotion", providers.gradleProperty("perfReducedMotion").orElse("false").get())
+    systemProperty("ghostly.perf.vpn", providers.gradleProperty("perfVpnState").orElse("connected").get())
     providers.gradleProperty("perfApi").orNull?.let { systemProperty("skiko.renderApi", it) }
     jvmArgs("-Xmx512m")
     providers.gradleProperty("perfJfr").orNull?.let {
-        jvmArgs("-XX:StartFlightRecording=settings=profile,filename=$it,dumponexit=true")
+        val settings = layout.projectDirectory.file("src/shots/jfr/scene-cpu.jfc").asFile.invariantSeparatorsPath
+        jvmArgs("-XX:StartFlightRecording=settings=$settings,filename=$it,dumponexit=true")
     }
 }
 

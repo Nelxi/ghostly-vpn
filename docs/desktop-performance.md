@@ -43,7 +43,11 @@ second. It cannot detect occlusion or tell when a frame actually reaches the dis
 
 Choose `-PperfScenario=home` or `servers` to hold one live, animated page. `cycle` (the default in
 timed runs) mixes stationary periods with page transitions. Compare matching scenarios; this is
-not a transition-only measurement. Keep JFR runs separate from ordinary timing runs.
+not a transition-only measurement. Use `-PperfReducedMotion=true` to seed reduced motion or
+`-PperfVpnState=idle` to seed a disconnected test session; neither touches real settings.
+Keep JFR runs separate from ordinary timing runs. The preview recorder uses a small allow-list
+of CPU samples, allocation samples and GC pause events in its own JVM. Restrict analysis to
+`fromEpochMs` through `toEpochMs` in the matching report to exclude startup and warm-up.
 `-PperfScreenshot=true` opts into capturing the screen rectangle after timing. It may include
 overlapping windows, so leave this off on a working desktop.
 
