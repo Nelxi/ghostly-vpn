@@ -1,13 +1,20 @@
 name: Release all platforms
 on:
   workflow_dispatch:
+    inputs:
+      reuse_run:
+        description: Reuse successful Android, Linux and macOS packages when only the review harness changed
+        required: false
+        default: ''
 permissions:
+  actions: read
   contents: write
 concurrency:
   group: release-all-platforms
   cancel-in-progress: false
 jobs:
   android:
+    if: inputs.reuse_run == ''
     runs-on: ubuntu-latest
     env:
       GHOSTLY_KEYSTORE_PASSWORD: ${{ secrets.GHOSTLY_KEYSTORE_PASSWORD }}
@@ -68,6 +75,7 @@ jobs:
       - name: Windows regression tests
         run: ./gradlew :desktopApp:test --console=plain
       - name: Render real glass review screens
+        timeout-minutes: 10
         run: ./gradlew :desktopApp:shots -Ponly=glass-qa -Psky=23:00 --console=plain
       - uses: actions/upload-artifact@v4
         with:
@@ -92,6 +100,7 @@ jobs:
           name: windows-test-results
           path: desktopApp/build/test-results/test
   package:
+    if: inputs.reuse_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -165,12 +174,34 @@ jobs:
           path: out/*
 
   publish:
+    if: always() && needs.windows.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     needs: [android, windows, package]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate reusable packages match all production sources
+        if: inputs.reuse_run != ''
+        env:
+          REUSE_RUN: ${{ inputs.reuse_run }}
+        run: |
+          [[ "$REUSE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN/jobs" --jq '[.jobs[] | select(.name == "android" or (.name | startswith("package ("))) | .conclusion] | (length == 4 and all(. == "success"))' | grep -qx true
+          OLD_SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN" --jq .head_sha)
+          git fetch --depth=1 origin "$OLD_SHA"
+          while IFS= read -r FILE; do
+            case "$FILE" in
+              .github/workflows/release-all.yml|desktopApp/src/shots/kotlin/app/ghostly/shots/Shots.kt) ;;
+              *) echo "::error::Production sources changed: $FILE"; exit 1 ;;
+            esac
+          done < <(git diff --name-only "$OLD_SHA" "$GITHUB_SHA")
+      - uses: actions/download-artifact@v4
+        if: inputs.reuse_run != ''
+        with:
+          run-id: ${{ inputs.reuse_run }}
+          github-token: ${{ github.token }}
+          path: artifacts
       - uses: actions/download-artifact@v4
         with:
           path: artifacts

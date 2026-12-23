@@ -117,6 +117,7 @@ fun main(args: Array<String>) {
     val only = args.drop(1).flatMap { it.split(',') }.filter { it.isNotBlank() }.toSet()
     runBlocking { app.ghostly.i18n.L10n.load("ru") }
     if ("glass-qa" in only || "glass-extra-qa" in only) {
+        try {
         // Headless material review; unlike performancePreview this never captures the user's screen.
         if ("glass-qa" in only) for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
             for (tab in listOf("HOME", "SETTINGS", "SERVERS")) {
@@ -126,6 +127,10 @@ fun main(args: Array<String>) {
         for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
             render(Shot("glass-extra-proxies-$vpn-$scale", "SETTINGS", widthDp = 1040, heightDp = 760,
                 scale = scale, desktop = true, vpn = vpn, settleMs = 3000, reducedMotion = true, extraProxyQa = true), out)
+        } catch (failure: Throwable) {
+            failure.printStackTrace()
+            exitProcess(1)
+        }
         exitProcess(0)
     }
     for (shot in SHOTS) {
@@ -287,16 +292,19 @@ private fun render(shot: Shot, out: File) {
                 val click = label?.let { n -> generateSequence(n) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsActions.OnClick)?.action }.firstOrNull() }
                 openedProxy = click?.invoke() == true
             }
-            if (shot.extraProxyQa && openedProxy && !scrolledProxy && ms > 650) {
+            if (shot.extraProxyQa && openedProxy && ms > 650) {
                 val target = extraLabel()
                 val list = target?.let { label -> generateSequence(label) { it.parent }.firstOrNull { n ->
                     n.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke()?.let { it > 0 } == true
                 } }
                 // The desktop sidebar can scroll too. Act only on the list containing our fixture port.
                 val dy = target?.let { it.positionInRoot.y - 200f * shot.scale }
-                if (dy != null && dy > 0) scrolledProxy = list?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, dy) == true
+                val top = target?.positionInRoot?.y
+                scrolledProxy = top != null && top in (82f*shot.scale)..(h-80f*shot.scale)
+                if (!scrolledProxy && dy != null && dy > 0) list?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, dy)
             }
             if (ms in window) frame.encodeToData(EncodedImageFormat.PNG)?.let { File(out, "${shot.name}-$ms.png").writeBytes(it.bytes) }
+            frame.close()
             Thread.sleep(8)
         }
         if (shot.extraProxyQa) {
@@ -307,7 +315,8 @@ private fun render(shot: Shot, out: File) {
         }
         val image = scene.render(System.nanoTime() - t0)
         val png = image.encodeToData(EncodedImageFormat.PNG) ?: error("no png")
-        File(out, "${shot.name}.png").writeBytes(png.bytes)
+        png.use { File(out, "${shot.name}.png").writeBytes(it.bytes) }
+        image.close()
         println("${shot.name}.png ${w}x$h")
     } finally {
         scene.close()
