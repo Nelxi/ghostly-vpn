@@ -106,6 +106,7 @@ class DohResolverTest {
         assertEquals(literals, r.pin(literals))
         for (extra in listOf(
             """"dns":{"queryStrategy":"FutureStrategy"}""",
+            """"dns":{"queryStrategy":["UseIPv4"]}""",
             """"dns":{"hosts":{"domain:example":["::1","127.0.0.1"]}}""",
         )) {
             val c = Json.parseToJsonElement("""{$extra,"outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"node.example"}]}}]}""").jsonObject

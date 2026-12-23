@@ -69,6 +69,8 @@ internal object DohResolver {
         /** Keep the provider's host mappings, including multi-address aliases, intact. */
         suspend fun pin(config: JsonObject): JsonObject {
             val dns = config["dns"] as? JsonObject
+            if (("dns" in config && dns == null) || (dns?.containsKey("queryStrategy") == true && dns["queryStrategy"] !is JsonPrimitive) ||
+                (dns?.containsKey("hosts") == true && dns["hosts"] !is JsonObject)) return config
             val family = when ((dns?.get("queryStrategy") as? JsonPrimitive)?.contentOrNull?.lowercase()) {
                 null, "useip" -> Family.BOTH
                 "useipv4" -> Family.V4
