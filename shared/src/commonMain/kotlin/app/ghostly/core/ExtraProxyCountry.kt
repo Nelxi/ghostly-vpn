@@ -44,14 +44,24 @@ fun Server.exitCountryFlag(): String? =
 
 private val countryFlags = Regex("""[\x{1F1E6}-\x{1F1FF}]{2}""")
 
+/** Malformed or service outbounds must not take down the main tunnel or be offered as a candidate. */
+internal fun Server.autoCandidateKind(): ExtraProxyKind? {
+    if (isAuto || mihomo != null) return null
+    return try {
+        val outbound = XrayConfigBuilder.proxyOutbound(this)
+        if (outbound.text("protocol")?.lowercase() in remoteProtocols) connectionKind() else null
+    } catch (_: IllegalArgumentException) { null } catch (_: ClassCastException) { null }
+}
+
+private val remoteProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "wireguard")
+
 /** Never widen country, transport, pool or provider when an anchored row disappears. */
 internal fun ExtraProxy.permittedServers(profiles: List<Profile>): List<Server> {
     val profile = profiles.singleOrNull { it.id == profileId } ?: return emptyList()
     val kind = autoKind ?: return emptyList()
     val country = autoCountry ?: return emptyList()
     return profile.servers.filter {
-        !it.isAuto && it.mihomo == null && it.exitCountryFlag() == country &&
-            XrayConfigBuilder.proxyOutbound(it) != null && it.connectionKind() == kind
+        it.exitCountryFlag() == country && it.autoCandidateKind() == kind
     }.let { pool ->
         // No conflicting duplicate IDs may be addressed by policy or by an internal SOCKS account.
         val counts = pool.groupingBy { it.id }.eachCount()

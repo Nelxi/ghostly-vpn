@@ -338,8 +338,11 @@ class GhostlyController(
     }
 
     private fun isWindows() = platform.isDesktop && platform.os.equals("Windows", ignoreCase = true)
+    private fun runningMihomo() = (backend as? app.ghostly.core.mihomo.DualCoreBackend)?.let {
+        it.onMihomo && it.current.state.value is VpnState.Connected
+    } == true
     private val extraSupervisor by lazy {
-        ExtraSocksSupervisor(scope, backend.extraSocks, isWindows(), { _settings.value }, { _profiles.value }, { _pings.value }, ::now)
+        ExtraSocksSupervisor(scope, backend.extraSocks, isWindows(), { _settings.value }, { _profiles.value }, { _pings.value }, ::now, ::runningMihomo)
     }
     val extraProxyStatus: StateFlow<Map<String, ExtraSocksStatus>> get() = extraSupervisor.status
 
@@ -370,6 +373,7 @@ class GhostlyController(
         if (_settings.value.extraProxies.isNotEmpty()) store.save(SETTINGS, AppSettings.serializer(), _settings.value)
         scope.launch {
             backend.state.collect { s ->
+                if (_settings.value.extraProxies.any { it.mode == ExtraProxyMode.FAILOVER }) extraSupervisor.refresh()
                 when (s) {
                     is VpnState.Connected -> {
                         connectStarted?.let { (srv, at) -> report("connect", srv, (now() - at).coerceAtLeast(1)) }
@@ -1899,11 +1903,10 @@ class GhostlyController(
         _profiles.value.firstOrNull { it.id == x.profileId }?.servers?.firstOrNull { it.name == x.serverName }
 
     fun extraProxyFailoverUnavailable(x: ExtraProxy): ExtraSocksReason? {
-        extraAutoUnsupported(x, _settings.value, isWindows(), backend.extraSocks != null)?.let { return it }
+        extraAutoUnsupported(x, _settings.value, isWindows(), backend.extraSocks != null && !runningMihomo())?.let { return it }
         if (x.mode == ExtraProxyMode.FAILOVER && x.autoCountry != null && x.autoKind != null) return null
         val anchor = extraProxyServer(x) ?: return ExtraSocksReason.SELECT_SERVER
-        if (anchor.isAuto || anchor.mihomo != null || app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(anchor) == null)
-            return ExtraSocksReason.UNSUPPORTED_CONFIG
+        if (anchor.autoCandidateKind() == null) return ExtraSocksReason.UNSUPPORTED_CONFIG
         return if (anchor.exitCountryFlag() == null) ExtraSocksReason.UNKNOWN_COUNTRY else null
     }
 
@@ -1918,7 +1921,7 @@ class GhostlyController(
                 outbound = anchor?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) })
             ExtraProxyMode.FAILOVER -> {
                 val server = anchor ?: return false
-                x.copy(mode = mode, autoCountry = server.exitCountryFlag() ?: return false, autoKind = server.connectionKind(),
+                x.copy(mode = mode, autoCountry = server.exitCountryFlag() ?: return false, autoKind = server.autoCandidateKind() ?: return false,
                     outbound = null, autoCandidates = emptyList())
             }
         }
@@ -1984,7 +1987,7 @@ class GhostlyController(
             val target = server ?: return x
             val provider = _profiles.value.singleOrNull { p -> p.id == x.profileId && target in p.servers } ?: return x
             val exit = target.exitCountryFlag() ?: return x
-            return x.copy(profileId = provider.id, serverName = target.name, autoCountry = exit, autoKind = target.connectionKind(), outbound = null)
+            return x.copy(profileId = provider.id, serverName = target.name, autoCountry = exit, autoKind = target.autoCandidateKind() ?: return x, outbound = null)
         }
         return x.copy(
             profileId = server?.let { profileOf(it.id)?.id },

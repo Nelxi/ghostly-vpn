@@ -27,6 +27,7 @@ internal class ExtraSocksSupervisor(
     private val profiles: () -> List<Profile>,
     private val existingPings: () -> Map<String, Ping>,
     private val now: () -> Long,
+    private val runningMihomo: () -> Boolean = { false },
 ) {
     private data class Plan(
         val generation: Long?, val allowed: List<Server>, val preferred: String?, val url: String,
@@ -80,7 +81,7 @@ internal class ExtraSocksSupervisor(
             val current = x.permittedServers(profiles)
             val installed = session?.installed?.get(x.id).orEmpty().associateBy { it.id }
             val binding = session?.configured?.get(x.id)
-            val reason = extraAutoUnsupported(x, s, windows, control != null) ?: session?.unavailable?.get(x.id)
+            val reason = extraAutoUnsupported(x, s, windows, control != null && !runningMihomo()) ?: session?.unavailable?.get(x.id)
             val bindingOk = binding?.listenerPolicy() == x.listenerPolicy()
             // Full immutable configuration equality, not just row id: rotated keys, pins and destinations are revoked.
             val allowed = if (reason == null && bindingOk) current.filter { installed[it.id] == it } else emptyList()
@@ -104,7 +105,7 @@ internal class ExtraSocksSupervisor(
                 for (id in old.jobs.keys + jobs.keys) {
                     val w = jobs[id]
                     if (w == old.jobs[id]) continue
-                    control?.restrict(session.generation, id, w?.revision ?: serial, w?.plan?.allowed?.mapTo(mutableSetOf()) { it.id }.orEmpty())
+                    control.restrict(session.generation, id, w?.revision ?: serial, w?.plan?.allowed?.mapTo(mutableSetOf()) { it.id }.orEmpty())
                 }
             }
             return
@@ -165,7 +166,8 @@ internal class ExtraSocksSupervisor(
             if (!current()) return
             val picked = if (anchor != null && anchorMs > 0) anchor else {
                 if (anchor != null && anchorMs != Probe.UNAVAILABLE) penalties[anchor.id] = now()
-                val pool = plan.allowed
+                // The explicit anchor was already tried in this round; do not immediately retry it alone.
+                val pool = plan.allowed.filterNot { it.id == anchor?.id }
                 val batches = Failover.batches(pool, failed, existingPings() + readings.value, penalties, now())
                 var answer: Server? = null
                 for (batch in batches) {

@@ -160,4 +160,36 @@ class ExtraSocksSupervisorTest {
         assertNull(reloaded.outbound)
         assertEquals(x.autoKind, reloaded.autoKind)
     }
+    @Test fun unsupportedAuthTransportAndMalformedRowsFailClosedWithoutChangingTheManualKey() {
+        val settings = AppSettings(core = CoreType.XRAY)
+        assertEquals(ExtraSocksReason.SOCKS_ONLY, extraAutoUnsupported(x.copy(type = ExtraProxyType.HTTP), settings, true, true))
+        assertEquals(ExtraSocksReason.INVALID_AUTH, extraAutoUnsupported(x.copy(auth = true, user = "test"), settings, true, true))
+        assertEquals(ExtraSocksReason.WINDOWS_XRAY_ONLY, extraAutoUnsupported(x, settings.copy(core = CoreType.MIHOMO), true, true))
+        assertEquals(ExtraSocksReason.LOOPBACK_ONLY, extraAutoUnsupported(x, settings.copy(allowLan = true), true, true))
+        val bad = a.copy(config = buildJsonObject { putJsonArray("outbounds") { add(buildJsonObject {
+            putJsonObject("tag") { put("invalid", 1) }; put("protocol", "vless")
+        }) } })
+        val direct = a.copy(outbound = buildJsonObject { put("tag", "proxy"); put("protocol", "freedom") })
+        assertNull(bad.autoCandidateKind())
+        assertNull(direct.autoCandidateKind())
+        val auto = settings.copy(extraProxies = listOf(x))
+        val withPrivateProjection = auto.copy(extraProxies = listOf(x.copy(autoCandidates = listOf(a, b))))
+        assertEquals(auto.tunnelSettings(), withPrivateProjection.tunnelSettings())
+        assertNotEquals(auto.tunnelSettings(), auto.copy(extraProxies = listOf(x.copy(port = 12001))).tunnelSettings())
+    }
+
+    @Test fun newlyAddedRouteWaitsForStartupButTheExistingStreamStaysAuthorised() = runTest {
+        val f = Fixture(this)
+        f.launchSession(); runCurrent()
+        val before = f.plane.revisions.getValue("x")
+        val addition = server("added")
+        f.profiles = listOf(f.profiles.single().copy(servers = listOf(a, b, c, addition)))
+        f.manager.refresh(); runCurrent()
+        assertTrue(addition.id !in f.plane.allowed["x"].orEmpty())
+        assertEquals("a", f.plane.winners["x"])
+        assertEquals(before, f.plane.revisions["x"], "an uninstalled addition must not restart a working check")
+        f.launchSession(2); runCurrent()
+        assertTrue(addition.id in f.plane.allowed["x"].orEmpty())
+    }
+
 }
