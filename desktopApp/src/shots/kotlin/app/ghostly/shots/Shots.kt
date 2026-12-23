@@ -315,8 +315,11 @@ private fun render(shot: Shot, out: File) {
             frame.close()
             Thread.sleep(8)
         }
+        // Commit layout after a completed scroll, even when it consumed the final settle frame.
+        val image = scene.render(System.nanoTime() - t0)
         if (shot.extraProxyQa) {
             val top = extraLabel()?.positionInRoot?.y
+            scrolledProxy = top != null && top in (82f*shot.scale)..(h-80f*shot.scale)
             if (!scrolledProxy) println("QA parents: " + extraLabel()?.let { n -> generateSequence(n) {it.parent}.joinToString(" | ") { p ->
                 val axis=p.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
                 "id=${p.id},y=${p.positionInRoot.y},scroll=${axis?.value?.invoke()}/${axis?.maxValue?.invoke()},action=${p.config.getOrNull(SemanticsActions.ScrollBy)?.action != null}"
@@ -325,7 +328,6 @@ private fun render(shot: Shot, out: File) {
                 "QA extra-proxy row is not in the viewport: opened=$openedProxy, scrolled=$scrolledProxy, fixtureTop=$top, height=$h"
             }
         }
-        val image = scene.render(System.nanoTime() - t0)
         val png = image.encodeToData(EncodedImageFormat.PNG) ?: error("no png")
         png.use { File(out, "${shot.name}.png").writeBytes(it.bytes) }
         image.close()
