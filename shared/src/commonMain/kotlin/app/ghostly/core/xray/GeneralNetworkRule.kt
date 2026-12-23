@@ -11,7 +11,7 @@ internal sealed interface GeneralNetworkRoute {
 private val generalFields = setOf("type", "network", "ruleTag", "outboundTag", "balancerTag")
 private val conditionalFields = setOf(
     "domain", "domains", "ip", "port", "source", "sourceIP", "sourcePort", "localIP", "localPort",
-    "inboundTag", "user", "protocol", "attrs", "process", "vlessRoute", "sourceVlessRoute",
+    "inboundTag", "user", "protocol", "attrs", "process", "vlessRoute",
 )
 private fun JsonElement?.nonempty() = when (this) {
     is JsonArray -> isNotEmpty()
