@@ -1,0 +1,196 @@
+name: Release all platforms
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release-all-platforms
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      GHOSTLY_KEYSTORE_PASSWORD: ${{ secrets.GHOSTLY_KEYSTORE_PASSWORD }}
+      GHOSTLY_KEY_ALIAS: ${{ secrets.GHOSTLY_KEY_ALIAS }}
+      GHOSTLY_KEY_PASSWORD: ${{ secrets.GHOSTLY_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Adaptive subscription regression tests
+        run: python -m unittest discover -s tools/adaptive_routes -p "test_*.py"
+      - name: Shared tests
+        run: ./gradlew :shared:jvmTest --console=plain
+      # The maintainer signs these APKs locally; the private release key stays off CI.
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "GHOSTLY_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Build APKs
+        run: ./gradlew :androidApp:assembleRelease --console=plain
+      - name: Check APK permissions
+        run: |
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          for apk in androidApp/build/outputs/apk/release/*.apk; do
+            manifest=$("$AAPT" dump xmltree "$apk" AndroidManifest.xml)
+            if grep -Eq 'BIND_NOTIFICATION_LISTENER_SERVICE|NotificationListenerService|BIND_ACCESSIBILITY_SERVICE|android.permission.(READ_SMS|RECEIVE_SMS|REQUEST_INSTALL_PACKAGES)' <<< "$manifest"; then
+              echo "Unexpected sensitive access in $apk"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-android-release-candidate
+          compression-level: 0
+          path: |
+            androidApp/build/outputs/apk/release/*.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shared-test-results
+          path: shared/build/test-results/jvmTest
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Windows regression tests
+        run: ./gradlew :desktopApp:test --console=plain
+      - name: Windows app image
+        run: ./gradlew :desktopApp:createDistributable --console=plain
+      - name: Installer tooling
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Package Windows
+        shell: pwsh
+        run: ./tools/windows/build-installer.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" -ReuseAppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-windows-release-candidate
+          compression-level: 0
+          path: build/release/*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: desktopApp/build/test-results/test
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest        # Apple Silicon
+            kind: mac
+            suffix: macOS-AppleSilicon
+          - os: macos-15-intel      # Intel (macos-13 runners were retired)
+            kind: mac
+            suffix: macOS-Intel
+          - os: ubuntu-22.04        # glibc old enough for most distros
+            kind: linux
+            suffix: Linux
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: v0.3.80
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A release builds its own tag; a manual run builds the current branch and attaches to the given tag.
+          ref: ${{ github.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Linux packaging tools
+        if: matrix.kind == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot
+
+      - name: macOS disk image
+        if: matrix.kind == 'mac'
+        run: |
+          ./gradlew :desktopApp:packageDmg --console=plain
+          mkdir -p out
+          cp "$(find desktopApp/build/compose/binaries/main/dmg -name '*.dmg' | head -1)" "out/Ghostly-${{ matrix.suffix }}.dmg"
+
+      - name: Linux packages
+        if: matrix.kind == 'linux'
+        run: |
+          ./gradlew :desktopApp:packageDeb :desktopApp:packageRpm :desktopApp:createDistributable --console=plain
+          mkdir -p out
+          cp "$(find desktopApp/build/compose/binaries/main/deb -name '*.deb' | head -1)" out/Ghostly-Linux.deb
+          cp "$(find desktopApp/build/compose/binaries/main/rpm -name '*.rpm' | head -1)" out/Ghostly-Linux.rpm
+          tar -C desktopApp/build/compose/binaries/main/app -czf out/Ghostly-Linux.tar.gz Ghostly
+
+      - name: Arch PKGBUILD + Gentoo ebuild
+        if: matrix.kind == 'linux'
+        run: |
+          VER="${TAG#v}"
+          SUM="$(sha256sum out/Ghostly-Linux.tar.gz | cut -d' ' -f1)"
+          sed -e "s/@VERSION@/$VER/g" -e "s/@SHA256@/$SUM/g" packaging/arch/PKGBUILD.in > out/PKGBUILD
+          cp packaging/gentoo/net-vpn/ghostly-bin/ghostly-bin.ebuild.in "out/ghostly-bin-$VER.ebuild"
+          head -40 out/PKGBUILD
+
+      - name: Verify packaged executable modes and platform metadata
+        run: python3 tools/release/check-desktop.py "${{ matrix.suffix }}"
+
+      - name: SHA-256
+        run: |
+          cd out
+          if command -v sha256sum >/dev/null; then sha256sum * > "SHA256-${{ matrix.suffix }}.txt"; else shasum -a 256 * > "SHA256-${{ matrix.suffix }}.txt"; fi
+          cat SHA256-*.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-${{ matrix.suffix }}
+          compression-level: 0
+          path: out/*
+
+  publish:
+    needs: [android, windows, package]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble release
+        run: python3 tools/release/assemble-all.py
+      - name: Publish complete release
+        run: |
+          gh release view v0.3.80 >/dev/null 2>&1 || gh release create v0.3.80 --target "$GITHUB_SHA" --title 'Ghostly 0.3.80' --notes 'Android, Windows, Linux and macOS 0.3.80.' --draft
+          gh release view v0.3.80 --json isDraft --jq .isDraft | grep -qx true
+          gh release upload v0.3.80 out/* --clobber
+          gh release edit v0.3.80 --draft=false --latest
+      - name: Update both download mirrors
+        env:
+          MIRROR_KEY: ${{ secrets.RELEASE_MIRROR_KEY }}
+          KNOWN_HOSTS: ${{ secrets.RELEASE_KNOWN_HOSTS }}
+          NL_ENDPOINT: ${{ secrets.RELEASE_NL_ENDPOINT }}
+          FI_ENDPOINT: ${{ secrets.RELEASE_FI_ENDPOINT }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$MIRROR_KEY" > ~/.ssh/release_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/release_key ~/.ssh/known_hosts
+          HASH=$(sha256sum out/latest.json | cut -d' ' -f1)
+          for ENDPOINT in "$NL_ENDPOINT" "$FI_ENDPOINT"; do
+            read -r HOST PORT <<< "$ENDPOINT"
+            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/release_key -p "$PORT" "root@$HOST" "0.3.80 $HASH"
+          done
+          curl -fsSL https://ghostlynex.fun/dl/latest.json -o public-latest.json
+          echo "$HASH  public-latest.json" | sha256sum -c -

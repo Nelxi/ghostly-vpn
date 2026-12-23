@@ -168,8 +168,8 @@ android {
         applicationId = "app.ghostly.vpn"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 111
-        versionName = "0.3.79"
+        versionCode = 112
+        versionName = "0.3.80"
     }
 
     signingConfigs {
