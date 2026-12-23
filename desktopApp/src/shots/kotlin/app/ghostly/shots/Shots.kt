@@ -301,7 +301,15 @@ private fun render(shot: Shot, out: File) {
                 val dy = target?.let { it.positionInRoot.y - 200f * shot.scale }
                 val top = target?.positionInRoot?.y
                 scrolledProxy = top != null && top in (82f*shot.scale)..(h-80f*shot.scale)
-                if (!scrolledProxy && dy != null && dy > 0) list?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, dy)
+                if (!scrolledProxy && dy != null && dy > 0) {
+                    val scroll=checkNotNull(list?.config?.getOrNull(SemanticsActions.ScrollByOffset)) { "QA list has no direct scroll action" }
+                    runBlocking(object: androidx.compose.runtime.MonotonicFrameClock {
+                        override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                            kotlinx.coroutines.delay(16)
+                            return onFrame(System.nanoTime())
+                        }
+                    }) { scroll(androidx.compose.ui.geometry.Offset(0f,dy)) }
+                }
             }
             if (ms in window) frame.encodeToData(EncodedImageFormat.PNG)?.let { File(out, "${shot.name}-$ms.png").writeBytes(it.bytes) }
             frame.close()
@@ -309,6 +317,10 @@ private fun render(shot: Shot, out: File) {
         }
         if (shot.extraProxyQa) {
             val top = extraLabel()?.positionInRoot?.y
+            if (!scrolledProxy) println("QA parents: " + extraLabel()?.let { n -> generateSequence(n) {it.parent}.joinToString(" | ") { p ->
+                val axis=p.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+                "id=${p.id},y=${p.positionInRoot.y},scroll=${axis?.value?.invoke()}/${axis?.maxValue?.invoke()},action=${p.config.getOrNull(SemanticsActions.ScrollBy)?.action != null}"
+            } })
             check(openedProxy && scrolledProxy && top != null && top in (82f*shot.scale)..(h-80f*shot.scale)) {
                 "QA extra-proxy row is not in the viewport: opened=$openedProxy, scrolled=$scrolledProxy, fixtureTop=$top, height=$h"
             }
