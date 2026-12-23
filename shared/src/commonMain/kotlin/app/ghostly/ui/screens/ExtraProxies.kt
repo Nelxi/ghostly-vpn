@@ -1,5 +1,6 @@
 package app.ghostly.ui.screens
 
+import app.ghostly.ui.components.insetPlate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -253,7 +254,7 @@ private fun ExtraProxyCard(x: ExtraProxy, controller: GhostlyController, servers
         val ready = x.enabled && !portClash && if (x.mode == ExtraProxyMode.MANUAL) x.ready
             else unavailable == null && status?.phase == ExtraSocksPhase.ACTIVE && !status.serverName.isNullOrBlank()
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.22f)).border(1.dp, c.line, RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth().insetPlate(RoundedCornerShape(14.dp))
                 .hoverSound().clickable { controller.haptic(); controller.platform.copyToClipboard(link); controller.toast(tr("Адрес прокси скопирован")) }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -275,7 +276,7 @@ private fun ServerPicker(server: Server?, lostName: String?, servers: List<Serve
     var query by remember { mutableStateOf("") }
     Box(modifier) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface3).border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).insetPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
                 .hoverSound().clickable { open = true }.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

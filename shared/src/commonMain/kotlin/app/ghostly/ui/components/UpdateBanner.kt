@@ -55,8 +55,7 @@ fun UpdateBanner(controller: GhostlyController, modifier: Modifier = Modifier, c
         var notesExpanded by remember(o.version) { androidx.compose.runtime.mutableStateOf(false) }
         val busy = step is UpdateStep.Downloading || step is UpdateStep.Verifying || step is UpdateStep.Installing
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(if (compact) app.ghostly.ui.components.Radius.tile else app.ghostly.ui.components.Radius.card))
-                .background(c.surface2)
+            Modifier.fillMaxWidth().plate(RoundedCornerShape(if (compact) app.ghostly.ui.components.Radius.tile else app.ghostly.ui.components.Radius.card))
                 .background(Brush.verticalGradient(listOf(c.accent.copy(alpha = 0.10f), Color.Transparent)))
                 .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(if (compact) app.ghostly.ui.components.Radius.tile else app.ghostly.ui.components.Radius.card))
                 .padding(if (compact) 12.dp else 14.dp),
@@ -134,8 +133,7 @@ fun SpeedFixBanner(controller: GhostlyController, modifier: Modifier = Modifier)
     androidx.compose.runtime.LaunchedEffect(Unit) { capped = runCatching { tuning.capped() }.getOrDefault(false) }
     AnimatedVisibility(capped && !settings.tcpTipDismissed, modifier, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(app.ghostly.ui.components.Radius.card))
-                .background(c.surface2)
+            Modifier.fillMaxWidth().plate(RoundedCornerShape(app.ghostly.ui.components.Radius.card))
                 .background(Brush.verticalGradient(listOf(c.warn.copy(alpha = 0.10f), Color.Transparent)))
                 .border(1.dp, c.warn.copy(alpha = 0.35f), RoundedCornerShape(app.ghostly.ui.components.Radius.card))
                 .padding(14.dp),

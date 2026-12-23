@@ -1,6 +1,7 @@
 package app.ghostly.shots
 
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.unit.Density
@@ -57,6 +58,7 @@ private data class Shot(
     val film: List<Long> = emptyList(),
     val features: Boolean = false,
     val reducedMotion: Boolean = false,
+    val extraProxyQa: Boolean = false,
 )
 
 private val SHOTS = listOf(
@@ -114,6 +116,18 @@ fun main(args: Array<String>) {
     val out = File(args.firstOrNull() ?: "build/shots").apply { mkdirs() }
     val only = args.drop(1).flatMap { it.split(',') }.filter { it.isNotBlank() }.toSet()
     runBlocking { app.ghostly.i18n.L10n.load("ru") }
+    if ("glass-qa" in only) {
+        // Headless material review; unlike performancePreview this never captures the user's screen.
+        for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
+            for (tab in listOf("HOME", "SETTINGS", "SERVERS")) {
+                render(Shot("glass-${tab.lowercase()}-$vpn-$scale", tab, widthDp = 1040, heightDp = 700,
+                    scale = scale, desktop = true, vpn = vpn, settleMs = 1800, reducedMotion = true), out)
+            }
+        for (scale in listOf(1f, 1.5f)) for (vpn in listOf("idle", "connected"))
+            render(Shot("glass-extra-proxies-$vpn-$scale", "SETTINGS", widthDp = 1040, heightDp = 760,
+                scale = scale, desktop = true, vpn = vpn, settleMs = 2200, reducedMotion = true, extraProxyQa = true), out)
+        exitProcess(0)
+    }
     for (shot in SHOTS) {
         if (only.isNotEmpty() && shot.name !in only) continue
         runCatching { render(shot, out) }.onFailure { System.err.println("${shot.name}: ${it.stackTraceToString()}") }
@@ -255,13 +269,30 @@ private fun render(shot: Shot, out: File) {
         // A filmstrip keeps every frame rendered inside its window (software rendering of the 3D pages is slow,
         // so fixed instants would mostly be missed).
         val window = if (shot.film.isEmpty()) LongRange.EMPTY else shot.film.first()..shot.film.last()
+        var openedProxy = false
+        var scrolledProxy = false
+        fun tree(n: SemanticsNode): Sequence<SemanticsNode> = sequence {
+            yield(n); for (child in n.children) yieldAll(tree(child))
+        }
+        fun nodes() = scene.semanticsOwners.asSequence().flatMap { tree(it.rootSemanticsNode) }
         while (true) {
             val ms = (System.nanoTime() - t0) / 1_000_000
             if (ms >= shot.settleMs) break
             val frame = scene.render(System.nanoTime() - t0)
+            if (shot.extraProxyQa && !openedProxy && ms > 350) {
+                val label = nodes().firstOrNull { n -> n.config.getOrNull(SemanticsProperties.Text)
+                    .orEmpty().any { it.text.contains("SOCKS5 :") } }
+                val click = label?.let { n -> generateSequence(n) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsActions.OnClick)?.action }.firstOrNull() }
+                openedProxy = click?.invoke() == true
+            }
+            if (shot.extraProxyQa && openedProxy && !scrolledProxy && ms > 1250) {
+                val list = nodes().firstOrNull { n -> n.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke()?.let { it > 0 } == true }
+                scrolledProxy = list?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, 710f * shot.scale) == true
+            }
             if (ms in window) frame.encodeToData(EncodedImageFormat.PNG)?.let { File(out, "${shot.name}-$ms.png").writeBytes(it.bytes) }
             Thread.sleep(8)
         }
+        if (shot.extraProxyQa) check(openedProxy && scrolledProxy) { "QA did not reach the synthetic extra-proxy section" }
         val image = scene.render(System.nanoTime() - t0)
         val png = image.encodeToData(EncodedImageFormat.PNG) ?: error("no png")
         File(out, "${shot.name}.png").writeBytes(png.bytes)
@@ -306,7 +337,7 @@ private fun seed(dir: File, shot: Shot) {
         updatedAt = now - 7 * 60_000, servers = servers,
     )
     store.save("profiles.json", ListSerializer(Profile.serializer()), listOf(profile))
-    if (shot.features) {
+    if (shot.features || shot.extraProxyQa) {
         val initial = store.load("settings.json", AppSettings.serializer()) ?: AppSettings()
         val entries = List(6) { i ->
             val srv = servers[1 + i % 5]

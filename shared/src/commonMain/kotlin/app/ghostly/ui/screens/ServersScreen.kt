@@ -1,5 +1,6 @@
 package app.ghostly.ui.screens
 
+import app.ghostly.ui.components.plate
 import app.ghostly.ui.Tab
 import app.ghostly.ui.tabSky
 import app.ghostly.ui.components.nightGhost
@@ -325,8 +326,7 @@ internal fun List<ProxyGroupInfo>.withoutReserveRows(reserves: Set<String>): Lis
 private fun SearchField(value: String, onChange: (String) -> Unit, modifier: Modifier) {
     val c = Ghost.colors
     Row(
-        modifier.height(44.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface2)
-            .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(horizontal = 12.dp),
+        modifier.height(44.dp).plate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Search, null, tint = c.ink3, modifier = Modifier.size(18.dp), shadow = false)
@@ -458,8 +458,7 @@ private fun BestRow(server: Server, ms: Long?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = LocalListPad.current, vertical = 4.dp)
             .pressScale(interaction, 0.97f, hover = 1.015f)
-            .clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
-            .background(c.surface2)
+            .plate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
             .spotlight(c.accent, 180.dp)
             .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
             .hoverSound().clickable(interaction, null, onClick = onClick)

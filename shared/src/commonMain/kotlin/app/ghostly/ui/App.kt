@@ -1,5 +1,7 @@
 package app.ghostly.ui
 
+import app.ghostly.ui.components.dialogPlate
+import app.ghostly.ui.components.insetPlate
 import app.ghostly.ui.components.pageFade
 import app.ghostly.ui.components.hoverSound
 import androidx.compose.animation.AnimatedContent
@@ -398,8 +400,7 @@ fun GhostlyApp(controller: GhostlyController) {
             if (wideLayout) {
                 Dialog(onDismissRequest = { subOpen = null }) {
                     Box(
-                        Modifier.widthIn(max = 520.dp).heightIn(max = 760.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.card)).background(Ghost.colors.surface1)
-                            .border(1.dp, Ghost.colors.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.card))
+                        Modifier.widthIn(max = 520.dp).heightIn(max = 760.dp).dialogPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.card))
                             .padding(top = 24.dp),
                     ) { app.ghostly.ui.screens.SubscriptionPage(controller, id, onAdd = subNav.add, onClose = { subOpen = null }) }
                 }
@@ -407,15 +408,15 @@ fun GhostlyApp(controller: GhostlyController) {
                 ModalBottomSheet(
                     onDismissRequest = { subOpen = null },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                    containerColor = Ghost.colors.surface1, scrimColor = Color.Black.copy(alpha = 0.6f),
+                    modifier = Modifier.dialogPlate(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
+                    containerColor = Color.Transparent, scrimColor = Color.Black.copy(alpha = 0.6f),
                 ) { app.ghostly.ui.screens.SubscriptionPage(controller, id, onAdd = subNav.add, onClose = { subOpen = null }) }
             }
         }
         if (addOpen && wideLayout) {
             Dialog(onDismissRequest = { addOpen = false }) {
                 Box(
-                    Modifier.widthIn(max = 520.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.card)).background(Ghost.colors.surface1)
-                        .border(1.dp, Ghost.colors.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.card))
+                    Modifier.widthIn(max = 520.dp).dialogPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.card))
                         .padding(top = 24.dp),
                 ) { AddSheet(controller) { addOpen = false } }
             }
@@ -423,7 +424,8 @@ fun GhostlyApp(controller: GhostlyController) {
             ModalBottomSheet(
                 onDismissRequest = { addOpen = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = Ghost.colors.surface1, scrimColor = Color.Black.copy(alpha = 0.6f),
+                modifier = Modifier.dialogPlate(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
+                    containerColor = Color.Transparent, scrimColor = Color.Black.copy(alpha = 0.6f),
             ) { AddSheet(controller) { addOpen = false } }
         }
     }
@@ -528,8 +530,7 @@ private fun BoxScope.PickerSheet(
             Modifier.align(Alignment.BottomCenter).widthIn(max = 620.dp).fillMaxWidth()
                 .height(with(androidx.compose.ui.platform.LocalDensity.current) { full.toDp() })
                 .graphicsLayer { translationY = off }
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .background(Ghost.colors.surface1)
+                .dialogPlate(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 // Taps on the panel itself must not fall through to the scrim.
                 .hoverSound().clickable(remember { MutableInteractionSource() }, null) {}
                 .nestedScroll(connection),
@@ -831,8 +832,7 @@ private fun AddSheet(controller: GhostlyController, close: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).background(c.surface3)
-                .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(14.dp),
+            Modifier.fillMaxWidth().insetPlate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(14.dp),
         ) {
             if (text.isEmpty()) Text(tr("https://… или vless://…"), style = MaterialTheme.typography.bodyMedium, color = c.ink3)
             BasicTextField(
@@ -854,9 +854,7 @@ private fun SourceTile(label: String, icon: ImageVector, modifier: Modifier, onC
     val c = Ghost.colors
     val interaction = remember { MutableInteractionSource() }
     Column(
-        modifier.pressScale(interaction, 0.95f).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
-            .background(c.surface2)
-            .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
+        modifier.pressScale(interaction, 0.95f).plate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
             .hoverSound().clickable(interaction, null, onClick = onClick).padding(vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

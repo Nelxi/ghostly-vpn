@@ -168,8 +168,7 @@ private fun NoticeCard(n: Notice, more: Int, controller: GhostlyController) {
                 }
             }
             .shadow(28.dp, shape, ambientColor = look.a, spotColor = look.a.copy(alpha = 0.6f))
-            .clip(shape)
-            .background(c.surface2)
+            .plate(shape)
             .background(Brush.radialGradient(listOf(look.a.copy(alpha = 0.16f), Color.Transparent), radius = 420f, center = androidx.compose.ui.geometry.Offset(0f, 0f)))
             .border(1.dp, Brush.verticalGradient(listOf(look.a.copy(alpha = 0.55f), c.hairline)), shape)
             .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 13.dp),
@@ -294,9 +293,7 @@ fun NoticeBell(controller: GhostlyController) {
         androidx.compose.ui.window.Dialog(onDismissRequest = { open = false }) {
             val items by controller.notices.history.collectAsState()
             Column(
-                Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 640.dp).clip(RoundedCornerShape(app.ghostly.ui.components.Radius.card))
-                    .background(c.surface1)
-                    .border(1.dp, c.hairline, RoundedCornerShape(app.ghostly.ui.components.Radius.card))
+                Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 640.dp).dialogPlate(RoundedCornerShape(Radius.card))
                     .padding(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -323,8 +320,7 @@ private fun NoticeRow(n: Notice, controller: GhostlyController) {
     val c = Ghost.colors
     val look = lookOf(n.kind)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
-            .background(c.surface2)
+        Modifier.fillMaxWidth().plate(RoundedCornerShape(app.ghostly.ui.components.Radius.tile))
             .border(1.dp, look.b.copy(alpha = 0.22f), RoundedCornerShape(app.ghostly.ui.components.Radius.tile)).padding(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

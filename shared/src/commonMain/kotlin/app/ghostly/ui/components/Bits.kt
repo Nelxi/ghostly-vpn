@@ -261,7 +261,7 @@ fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> 
     val index = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
     val pos by animateFloatAsState(index.toFloat(), Motion.bouncy())
     BoxWithConstraints(
-        modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(14.dp)).background(c.surface3).padding(3.dp),
+        modifier.fillMaxWidth().height(42.dp).insetPlate(RoundedCornerShape(14.dp)).padding(3.dp),
     ) {
         val segW = maxWidth / options.size
         Box(

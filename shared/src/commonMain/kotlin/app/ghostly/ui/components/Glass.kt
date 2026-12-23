@@ -1,9 +1,9 @@
 package app.ghostly.ui.components
 
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -15,7 +15,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -108,32 +107,46 @@ fun GlassCard(
  * A plate over the night (cards, the dock, the sidebar, pills): clipped to [shape], translucent ink, the
  * lit top edge and a hairline border. [lit] 0..1 (hover) warms the border towards the accent.
  */
-fun Modifier.plate(shape: Shape, strong: Boolean = false, lit: () -> Float = { 0f }): Modifier = composed {
-    val c = Ghost.colors
-    val fill = if (strong) c.plate.copy(alpha = (c.plate.alpha + 0.05f).coerceAtMost(1f)) else c.plate
-    // From the theme (switched once on connect), not the scene's animated energy: reading that here made
-    // every plate redraw on every frame of the 2-second colour spread.
-    val e = c.lit
-    clip(shape)
-        .drawBehind {
-            drawRect(fill)
-            // Sky light on the plate: a faint wash from the top, and the edge that catches it.
-            if (e > 0.01f) drawRect(Brush.verticalGradient(listOf(c.accent.copy(alpha = 0.045f * e), Color.Transparent), endY = 90.dp.toPx()))
-        }
-        .border(
-            1.dp,
-            Brush.verticalGradient(
-                listOf(
-                    lerp(Color.White.copy(alpha = 0.06f), c.accent.copy(alpha = 0.5f), lit()),
-                    Color.White.copy(alpha = 0.06f + 0.03f * lit()),
-                ),
-            ),
-            shape,
-        )
-}
+fun Modifier.plate(shape: Shape, strong: Boolean = false, lit: () -> Float = { 0f }): Modifier =
+    smokedSurface(shape, if (strong) PlateDepth.STRONG else PlateDepth.CARD, hover = lit)
 
-private val PLATE_EDGE_GREY = Color(0x12FFFFFF)
-private val PLATE_EDGE_LIT = Color(0x26C8B4FF)
+internal fun Modifier.insetPlate(shape: Shape, statusEdge: Color? = null): Modifier =
+    smokedSurface(shape, PlateDepth.INSET, statusEdge)
+
+internal fun Modifier.dialogPlate(shape: Shape): Modifier = smokedSurface(shape, PlateDepth.SHEET)
+
+private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: Color? = null, hover: () -> Float = { 0f }): Modifier = composed {
+    // The plate changes once with the theme. It never observes the lake's frame clock.
+    val c = Ghost.colors
+    val surface = smokedPlate(c.lit > .5f, depth)
+    val hoverColour = lerp(Color.White, c.accent, .30f)
+    clip(shape).drawWithCache {
+        val width = size.width.coerceAtLeast(1f)
+        val height = size.height.coerceAtLeast(1f)
+        val end = Offset(width * .29f, height)
+        val face = Brush.linearGradient(0f to surface.top, .47f to surface.body, 1f to surface.foot, end = end)
+        val rim = Brush.linearGradient(0f to surface.rimTop, .45f to surface.rimSide, 1f to surface.rimFoot,
+            end = Offset(width * .70f, height))
+        // A narrow inner bevel: alternating dark and silver across the same contour suggests thickness
+        // without sampling the backdrop, rendering a second scene or allocating an offscreen surface.
+        val bevel = Brush.linearGradient(listOf(Color.Black.copy(alpha = .24f), Color.White.copy(alpha = .085f)),
+            end = Offset(width * .65f, height))
+        val bevelStroke = Stroke(width = 3.8.dp.toPx())
+        val outline = shape.createOutline(size, layoutDirection, this)
+        // The existing shape clip removes the outer half; visible width remains one dp.
+        val stroke = Stroke(width = 2f * 1.dp.toPx())
+        onDrawWithContent {
+            drawRect(face)
+            drawContent()
+            if (depth != PlateDepth.INSET) drawOutline(outline, bevel, style = bevelStroke)
+            if (statusEdge != null) drawOutline(outline, statusEdge, style = stroke)
+            else drawOutline(outline, rim, style = stroke)
+            // Read only here: an existing hover transition redraws, without rebuilding gradients or layout.
+            val k = hover().coerceIn(0f, 1f)
+            if (k > 0f) drawOutline(outline, hoverColour, alpha = .19f * k, style = stroke)
+        }
+    }
+}
 
 /** A soft coloured glow under a lit control. */
 fun Modifier.glowShadow(shape: Shape, color: Color, weight: Float = 1f): Modifier {
