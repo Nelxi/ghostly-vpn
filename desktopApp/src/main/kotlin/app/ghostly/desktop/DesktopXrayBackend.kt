@@ -125,7 +125,7 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
             // the previous session may still be closing, and a port picked a moment ago may be taken —
             // both end the first start with an error that is gone half a second later.
             var appPort0 = 0
-            var probePort0 = 0
+            var installedProbe: Int? = null
             var osPort = 0
             var p: Process? = null
             var failure = tr("Ядро не запустилось")
@@ -139,14 +139,16 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
                 appPort0 = uniquePort()
                 osPort = if (settings.desktopMode == DesktopMode.SYSTEM_PROXY) uniquePort() else 0
                 apiPort = uniquePort()
-                probePort0 = uniquePort()
+                val probePort0 = uniquePort()
                 val ingress = if (tun) Ingress.TunSystem(settings.mtu, if (hostOs == HostOs.MACOS) "utun99" else TUN_NAME, proxy, appPort0, probePort0)
                 else Ingress.Proxy(proxy, osPort, appPort0, probePort0)
 
                 val base = withStatsApi(XrayConfigBuilder.build(server, settings, ingress), apiPort)
                 val plan = extras.prepare(base, settings, disabled = omitCandidates)
+                val effective = plan?.config ?: base
+                installedProbe = XrayConfigBuilder.installedProbePort(effective)
                 val started = try {
-                    startCore(DohResolver.pin(plan?.config ?: base))
+                    startCore(DohResolver.pin(effective))
                 } catch (e: CancellationException) {
                     plan?.close()
                     throw e
@@ -196,7 +198,7 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
             }
             extras.start(installed, p)
             appPort = appPort0
-            probePort = probePort0
+            probePort = installedProbe
             _state.value = VpnState.Connected(System.currentTimeMillis(), server.id)
             startStats(p)
         }
@@ -466,14 +468,19 @@ class DesktopXrayBackend(private val platform: DesktopPlatform) : VpnBackend {
     override val directProbesBypassTunnel: Boolean get() = !tunMode || state.value is VpnState.Idle || state.value is VpnState.Failed
 
     override suspend fun pingRunning(server: Server, url: String): Long = withContext(Dispatchers.IO) {
-        val session = state.value as? VpnState.Connected
-        val port = probePort
-        if (session?.serverId != server.id || port == null) -1L else measure(port, url)
+        pinnedDelay(server.id, url)
     }
 
     override suspend fun healthCheck(url: String): Long = withContext(Dispatchers.IO) {
-        val port = appPort ?: return@withContext -1L
-        measure(port, url)
+        pinnedDelay(null, url)
+    }
+
+    private fun pinnedDelay(serverId: String?, url: String): Long {
+        val session = state.value as? VpnState.Connected ?: return Probe.UNAVAILABLE
+        if (serverId != null && session.serverId != serverId) return Probe.UNAVAILABLE
+        val port = probePort ?: return Probe.UNAVAILABLE // provider cannot be pinned; appPort may go DIRECT
+        val result = measure(port, url)
+        return if (state.value === session && probePort == port) result else Probe.UNAVAILABLE
     }
 
     /** Round-trip of the tunnel through a local SOCKS port, setup excluded (see [app.ghostly.core.vpn.UnifiedDelay]). */

@@ -18,9 +18,10 @@ class UnifiedDelayTest {
     private class Server(
         private val firstDelayMs: Long,
         private val bodyDelayMs: Long = 0,
+        private val closeAfter: Int? = null,
         private val reply: (Int) -> String,
     ) : AutoCloseable {
-        val socket = ServerSocket(0)
+        val socket = ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
         val connections = AtomicInteger()
         val requests = AtomicInteger()
         val url get() = "http://127.0.0.1:${socket.localPort}/generate_204"
@@ -49,6 +50,7 @@ class UnifiedDelayTest {
                                     }
                                 }
                                 n++
+                                if (n == closeAfter) break
                             }
                         }
                     }
@@ -107,6 +109,40 @@ class UnifiedDelayTest {
         Server(firstDelayMs = 200) { "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n" }.use { srv ->
             val ms = UnifiedDelay.measure(Proxy.NO_PROXY, srv.url, "GET")
             assertTrue(ms >= 200, "no reuse possible, the first HTTP request is the only sample: $ms ms")
+        }
+    }
+
+    @Test
+    fun truncatedGetNeverBecomesHeaderOnlySuccess() {
+        for (close in listOf("", "Connection: close\r\n")) {
+            Server(0, closeAfter = 1) { "HTTP/1.1 200 OK\r\n" + close + "Content-Length: 65536\r\n\r\npartial" }.use {
+                assertEquals(-1L, UnifiedDelay.measure(Proxy.NO_PROXY, it.url, "GET"))
+            }
+        }
+        Server(0, closeAfter = 1) { "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhi" }.use {
+            assertEquals(-1L, UnifiedDelay.measure(Proxy.NO_PROXY, it.url, "GET"))
+        }
+        Server(0, closeAfter = 2) { n ->
+            if (n == 0) "HTTP/1.1 204 No Content\r\n\r\n" else "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"
+        }.use { assertEquals(-1L, UnifiedDelay.measure(Proxy.NO_PROXY, it.url, "GET")) }
+    }
+
+    @Test
+    fun tooLargeToVerifyIsNotARouteFailure() {
+        Server(0, closeAfter = 1) { "HTTP/1.1 200 OK\r\nContent-Length: 500000\r\n\r\n" }.use {
+            assertEquals(app.ghostly.core.vpn.Probe.UNAVAILABLE, UnifiedDelay.measure(Proxy.NO_PROXY, it.url, "GET"))
+        }
+    }
+
+    @Test
+    fun completeNonReusableGetAndHeadAreValid() {
+        for (framing in listOf("", "Content-Length: 5\r\n")) {
+            Server(0, closeAfter = 1) { "HTTP/1.1 200 OK\r\nConnection: close\r\n" + framing + "\r\nhello" }.use {
+                assertTrue(UnifiedDelay.measure(Proxy.NO_PROXY, it.url, "GET") > 0)
+            }
+        }
+        Server(0, closeAfter = 1) { "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 9999\r\n\r\n" }.use {
+            assertTrue(UnifiedDelay.measure(Proxy.NO_PROXY, it.url, "HEAD") > 0)
         }
     }
 
