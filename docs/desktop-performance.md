@@ -75,3 +75,19 @@ is eliminated, and there has been no long-duration memory-pressure test.
 Validation: 195 JVM tests passed, including repeated hidden/minimized window restoration; shared Android
 code compiled; Windows app image built; desktop/mobile scene screenshots inspected. A physical Android
 performance run and other GPUs/platforms remain unverified.
+
+## Combined scene, UI and transition check (2026-12-23)
+
+Compared packaged 0.3.78 source `302af9c` (A) with `fd22e2d` (B) on one Windows 11 / RTX 5060 / i5-12400F desktop. Both used the same metrics-only desktop runner, fixed 22:00 full scene, simulated connected UI and Home/Settings/Servers cycle (2 s). The runner classpath selected exactly one pinned shared application JAR from either build; the harness and desktop renderer configuration were unchanged. OpenGL used its existing 64 MiB cache. D was precisely the B JAR with a process-local Direct3D override. No release or system renderer setting changed.
+
+Each application JVM was fresh; 5 s warm-up and ~15 s sampled per run. Order: A1 B1 D1 B2 A2 D2 A3 B3. Actual renderer matched the request in every run; 180 Hz, 1164 x 741 client, density 1, nonfocusable, no capture or JFR. All 238 window samples were showing, none focused/minimized; window size never changed. Occlusion cannot be detected. The table shows medians of the per-run values, not pooled frame percentiles; the last column counts intervals across the entire group.
+
+| Full-scene build / renderer | Runs | Mean ms | P50 ms | P95 ms (run range) | P99 ms | >50 ms / sampled time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original / OpenGL | 3 | 15.74 | 11.21 | 44.47 (38.86–50.03) | 66.85 | 102 / 44.99 s |
+| Combined / OpenGL | 3 | 13.51 | 11.10 | 38.52 (33.39–43.92) | 55.59 | 77 / 44.98 s |
+| Combined / Direct3D | 2 | 13.98 | 7.54 | 54.98 (48.84–61.12) | 96.26 | 125 / 29.81 s |
+
+Typical OpenGL intervals barely changed, but long stalls were less frequent. OpenGL remains the better choice for tail latency on this machine. These are Compose frame-clock intervals from an unfocused synthetic workload, not displayed frames, proof of a minimum FPS, or evidence for integrated GPUs/Android. Slow intervals remain. Combined correctness gates: 41 UI JVM tests (including synthetic pixel/lifecycle checks), shared Android compile, desktop preview compile.
+
+The independently reversible aurora allocation candidate `a17a63d` showed fewer allocation samples but mixed frame pacing. It is **not** in the measured combined build: `fd22e2d` reverts it; `e383675` is the otherwise identical optional source with the change enabled. The rejected exit-lifecycle experiment is not included in either version.
