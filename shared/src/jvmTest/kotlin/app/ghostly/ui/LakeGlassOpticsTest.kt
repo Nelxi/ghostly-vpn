@@ -122,4 +122,34 @@ class LakeGlassOpticsTest {
         } finally {scene.close()}
     }
 
+    @Test fun hiddenTransitionPanelLeavesNoBackdropOverlay() {
+        val lake=LakeGlass();val time=mutableLongStateOf(1L);val visible=mutableStateOf(true)
+        val scene=ImageComposeScene(320,180,Density(1f)) {
+            Box(Modifier.fillMaxSize()) {
+                LakeSceneCanvas(Modifier.fillMaxSize(),lake,time) {
+                    drawRect(Color.Black);drawRect(Color.White,Offset(0f,86f),Size(320f,3f))
+                }
+                CompositionLocalProvider(LocalLakeGlass provides lake,LocalGhostColors provides greyNight) {
+                    Box(Modifier.graphicsLayer { alpha=if(visible.value) 1f else 0f }) {
+                        Box(Modifier.offset(50.dp,35.dp).size(190.dp,110.dp).plate(RoundedCornerShape(15.dp)))
+                    }
+                }
+            }
+        }
+        try {
+            repeat(4) {scene.render(it*16_000_000L).close()}
+            scene.render(64_000_000L).use {image -> Bitmap().use {bitmap ->
+                assertTrue(bitmap.allocPixels(image.imageInfo));assertTrue(image.readPixels(bitmap))
+                assertTrue(Color(bitmap.getColor(140,87)).red<.8f,"visible panel must actually frost the background before hiding")
+            }}
+            visible.value=false
+            repeat(4) {scene.render(80_000_000L+it*16_000_000L).close()}
+            scene.render(160_000_000L).use {image -> Bitmap().use {bitmap ->
+                assertTrue(bitmap.allocPixels(image.imageInfo));assertTrue(image.readPixels(bitmap))
+                assertTrue(Color(bitmap.getColor(140,87)).red>.95f,"hidden panel must leave the background sharp")
+                assertTrue(Color(bitmap.getColor(140,82)).red<.01f,"hidden panel must leave no frosted overlay")
+            }}
+        } finally {scene.close()}
+    }
+
 }

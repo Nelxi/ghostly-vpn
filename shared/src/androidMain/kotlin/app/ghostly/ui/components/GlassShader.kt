@@ -16,3 +16,5 @@ internal actual fun glassSceneEffect(rects: List<androidx.compose.ui.geometry.Re
 }
 
 internal actual fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassBackdrop(effect: RenderEffect): Boolean = false
+
+internal actual val usesInlineGlassBackdrop: Boolean = false

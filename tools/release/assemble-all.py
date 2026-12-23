@@ -4,7 +4,7 @@ import json
 import shutil
 from pathlib import Path
 
-version = "0.3.82"
+version = "0.3.83"
 out = Path("out")
 out.mkdir()
 android = Path("artifacts/ghostly-android-release-candidate")
@@ -27,6 +27,6 @@ for path in sorted(out.iterdir()):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     checksums.append(f"{digest}  {path.name}\n")
     if path.name in required:
-        files[path.name] = {"size": path.stat().st_size, "sha256": digest, "version": version, "notes": ["Ghostly 0.3.82"]}
+        files[path.name] = {"size": path.stat().st_size, "sha256": digest, "version": version, "notes": ["Ghostly 0.3.83"]}
 (out / "SHA256SUMS.txt").write_text("".join(checksums), encoding="ascii")
 (out / "latest.json").write_text(json.dumps({"version": version, "files": files, "github": "https://github.com/Nelxi/ghostly-vpn/releases/latest"}, indent=2) + "\n", encoding="utf-8")

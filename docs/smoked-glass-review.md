@@ -19,9 +19,9 @@ The shot task renders GhostlyApp in an ImageComposeScene with a temporary store,
 
 ## Drawing path and guardrails
 
-Only NightScene is recorded, once at its actual viewport size. A shared small graphics layer applies blur and highlight compression without reading pixels back into a bitmap. It advances with the scene clock. A common mask gathers the pane outlines. Desktop applies one native Skia backdrop filter to the scene already drawn, without replaying it for each pane. Android draws one shared blurred scene layer, with AGSL refraction on Android 13+. Text and controls are drawn afterwards. Older Android retains the live blurred material without runtime refraction. Popups map their geometry into the app-owned scene, never capture other windows.
+Glass is painted inside each pane's draw operation, under its contents. Desktop applies a native backdrop filter to the application's own canvas. Ancestor clipping, layer opacity and disposal therefore affect glass and controls together. There is no global pane registry or mask that can outlive a hidden panel. Android shares a frame-driven blurred scene layer, replayed only inside actual pane draws, with AGSL refraction on Android 13+. No production bitmap readback or desktop/screen capture is used. Foreground labels and controls are drawn afterwards and remain sharp.
 
-One or eight panes share the same source frame. Frozen scenes do not produce new optical frames. Pixel inspection in tests may explicitly snapshot a layer; production rendering does not. Timing reports measure frame-clock intervals, not hardware presentation or phone performance.
+Regression checks cover real refraction, a clipped offscreen card, and a still-attached panel hidden by parent-layer opacity: hiding it must restore the sharp background without a leftover frosted rectangle.
 
 Use `-Dghostly.perf.glassVerify=true` on the desktop preview to print one local `GLASS_SAMPLER first textured pane` line (with sampler dimensions) after an actual textured draw. It is not a timer or per-frame log, and by default prints nothing.
 

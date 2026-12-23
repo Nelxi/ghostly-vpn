@@ -23,8 +23,8 @@ ASSETS = (
     "Ghostly-Windows.exe",
     "Ghostly-Windows-Portable.zip",
 )
-RANGE_THRESHOLD = 128 * 1024 * 1024
-RANGE_BYTES = 16 * 1024 * 1024
+RANGE_THRESHOLD = 32 * 1024 * 1024
+RANGE_BYTES = 8 * 1024 * 1024
 
 
 def sha256(path):
@@ -50,24 +50,26 @@ def asset_version(metadata, release_version):
 
 
 def fetch(url, destination, bounds=None):
-    # Avoid a stale cached GitHub redirect when a range request is retried.
-    url += ("&" if "?" in url else "?") + f"mirror_fetch={time.time_ns()}"
-    command = [
-        "curl", "--fail", "--silent", "--show-error", "--location",
-        "--retry", "3", "--connect-timeout", "10", "--max-time", "180",
-        "--output", str(destination),
-    ]
-    if bounds is None:
-        subprocess.run([*command, url], check=True)
-        return
-    start, end = bounds
-    length = end - start + 1
-    status = subprocess.check_output(
-        [*command, "--range", f"{start}-{end}", "--max-filesize", str(length), "--write-out", "%{http_code}", url],
-        text=True,
-    )
-    if status != "206" or destination.stat().st_size != length:
-        raise ValueError(f"Invalid HTTP range {start}-{end}")
+    # Retry a stalled CDN connection with a fresh redirect, not the same cached URL.
+    for attempt in range(4):
+        fresh = url + ("&" if "?" in url else "?") + f"retry={attempt+2}&mirror_fetch={time.time_ns()}"
+        command = ["curl", "--fail", "--silent", "--show-error", "--location",
+                   "--connect-timeout", "10", "--max-time", "60",
+                   "--speed-time", "10", "--speed-limit", "262144", "--output", str(destination)]
+        try:
+            if bounds is None:
+                subprocess.run([*command, fresh], check=True)
+            else:
+                start, end = bounds
+                length = end-start+1
+                status = subprocess.check_output([*command,"--range",f"{start}-{end}",
+                    "--max-filesize",str(length),"--write-out","%{http_code}",fresh],text=True)
+                if status != "206" or destination.stat().st_size != length:
+                    raise ValueError(f"Invalid HTTP range {start}-{end}")
+            return
+        except (subprocess.CalledProcessError, ValueError):
+            if attempt == 3:
+                raise
 
 
 def fetch_asset(url, path, size):
@@ -83,7 +85,7 @@ def fetch_asset(url, path, size):
             fetch(url, part, bounds)
             return part
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             parts = list(pool.map(download, ranges))
         with path.open("wb") as sink:
             for part in parts:

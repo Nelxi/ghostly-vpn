@@ -24,14 +24,11 @@ internal class LakeGlass {
     var last = Long.MIN_VALUE
     var captures = 0
     var reportedFirstDraw = false
-    val panes = mutableStateMapOf<Any, GlassPane>()
-    var effectRects: List<Rect> = emptyList()
-    var effect: RenderEffect? = null
 }
-internal data class GlassPane(val coords: LayoutCoordinates,val shape: Shape)
 internal val LocalLakeGlass = staticCompositionLocalOf<LakeGlass?> { null }
 internal expect fun noteFirstGlassDraw(width: Int, height: Int)
 internal expect fun filteredGlassShader(image: ImageBitmap): Shader
+internal expect val usesInlineGlassBackdrop: Boolean
 internal expect fun DrawScope.drawGlassBackdrop(effect: RenderEffect): Boolean
 internal expect fun glassSceneEffect(rects: List<Rect>, density: Float): RenderEffect?
 internal fun glassSceneShader(count: Int) = """
@@ -60,7 +57,6 @@ internal fun LakeSceneCanvas(modifier: Modifier, lake: LakeGlass, time: State<Lo
     val source = rememberGraphicsLayer()
     val soft = rememberGraphicsLayer()
     val snapshot = rememberGraphicsLayer()
-    val globalGlass = rememberGraphicsLayer()
     val mix = remember { Paint().apply { alpha = .40f } }
     Canvas(modifier.onGloballyPositioned { lake.scene = it }) {
         val extent = IntSize(size.width.roundToInt(), size.height.roundToInt())
@@ -68,45 +64,11 @@ internal fun LakeSceneCanvas(modifier: Modifier, lake: LakeGlass, time: State<Lo
         val now = time.value
         source.record(this, layoutDirection, extent) { drawWorld() }
         drawLayer(source)
-        val mask=Path()
-        val rects=ArrayList<Rect>()
-        for(pane in lake.panes.values) {
-            val pos=opticalPlacement(lake,pane.coords) ?: continue
-            val paneSize=Size(pane.coords.size.width.toFloat(),pane.coords.size.height.toFloat())
-            val outline=pane.shape.createOutline(paneSize,layoutDirection,this)
-            val path=Path().apply { addOutline(outline) }
-            val m=Matrix()
-            m.values[0]=pos.dx.x;m.values[1]=pos.dx.y
-            m.values[4]=pos.dy.x;m.values[5]=pos.dy.y
-            m.values[12]=pos.origin.x;m.values[13]=pos.origin.y
-            path.transform(m)
-            val scene=lake.scene ?: continue
-            val root=pane.coords.findRootCoordinates()
-            val visible=if(root === scene.findRootCoordinates()) {
-                scene.localBoundingBoxOf(pane.coords,clipBounds=true)
-            } else {
-                val bounds=root.localBoundingBoxOf(pane.coords,clipBounds=true)
-                val a=scene.screenToLocal(root.localToScreen(bounds.topLeft))
-                val b=scene.screenToLocal(root.localToScreen(bounds.bottomRight))
-                if(!a.isSpecified || !b.isSpecified) continue
-                Rect(a,b)
-            }
-            if(visible.isEmpty) continue
-            val clip=Path().apply {addRect(visible)}
-            val clipped=Path.combine(PathOperation.Intersect,path,clip)
-            if(clipped.isEmpty) continue
-            mask.addPath(clipped)
-            rects.add(path.getBounds())
+        if (usesInlineGlassBackdrop) {
+            if(lake.sampler?.full!=extent) lake.sampler=GlassSampler(snapshot,extent,extent.width,extent.height)
+            if(lake.last!=now) {lake.last=now;lake.captures++;lake.frame++}
+            return@Canvas
         }
-        if(rects.isNotEmpty()) {
-            if(lake.effectRects!=rects) {lake.effectRects=rects;lake.effect=glassSceneEffect(rects,density)}
-            var direct=false
-            if(lake.effect!=null) clipPath(mask) { direct=drawGlassBackdrop(lake.effect!!) }
-            if(direct) {
-                if(lake.sampler?.full!=extent) lake.sampler=GlassSampler(snapshot,extent,extent.width,extent.height)
-                if(lake.last!=now) {lake.last=now;lake.captures++;lake.frame++}
-                return@Canvas
-            }
         if (lake.last != now || lake.sampler?.full != extent) {
             val s = minOf(1f / (4.5f * density), 360f / max(extent.width,extent.height))
             val small = IntSize((extent.width*s).roundToInt().coerceAtLeast(2),(extent.height*s).roundToInt().coerceAtLeast(2))
@@ -124,12 +86,6 @@ internal fun LakeSceneCanvas(modifier: Modifier, lake: LakeGlass, time: State<Lo
             }
             if(lake.sampler?.full != extent) lake.sampler=GlassSampler(snapshot,extent,small.width,small.height)
             lake.last=now; lake.captures++; lake.frame++
-        }
-            globalGlass.renderEffect=lake.effect
-            globalGlass.record(this,layoutDirection,extent) {
-                withTransform({scale(extent.width.toFloat()/lake.sampler!!.width,extent.height.toFloat()/lake.sampler!!.height,Offset.Zero)}) { drawLayer(snapshot) }
-            }
-            clipPath(mask) { drawLayer(globalGlass) }
         }
     }
 }

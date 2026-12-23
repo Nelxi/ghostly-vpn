@@ -3,6 +3,8 @@ package app.ghostly.ui.components
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -123,10 +125,10 @@ private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: 
     val surface = smokedPlate(c.lit > .5f, depth)
     val hoverColour = lerp(Color.White, c.accent, .30f)
     val lake = LocalLakeGlass.current
-    val paneToken=remember { Any() }
-    androidx.compose.runtime.DisposableEffect(lake,paneToken) { onDispose { lake?.panes?.remove(paneToken) } }
+    val panelLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    onGloballyPositioned { coords = it; lake?.panes?.set(paneToken,GlassPane(it,shape)) }.clip(shape).drawWithCache {
+    onGloballyPositioned { coords = it }.clip(shape).drawWithCache {
+        val effect=glassSceneEffect(listOf(androidx.compose.ui.geometry.Rect(0f,0f,size.width,size.height)),density)
         val width = size.width.coerceAtLeast(1f)
         val height = size.height.coerceAtLeast(1f)
         val end = Offset(width * .29f, height)
@@ -152,7 +154,25 @@ private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: 
             val sampled = lake?.sampler
             val pos = if(sampled != null) opticalPlacement(lake, coords) else null
             if (sampled != null && pos != null && size.width >= 2 && size.height >= 2) {
-                // The shared NightScene glass pass already paints behind this pane.
+                val inline = effect != null && drawGlassBackdrop(effect)
+                if(!inline) {
+                    lake.frame
+                    val det=pos.dx.x*pos.dy.y-pos.dx.y*pos.dy.x
+                    if(kotlin.math.abs(det)>0.0001f) {
+                        val m=androidx.compose.ui.graphics.Matrix()
+                        m.values[0]=pos.dy.y/det*sampled.full.width/sampled.width
+                        m.values[1]=-pos.dx.y/det*sampled.full.width/sampled.width
+                        m.values[4]=-pos.dy.x/det*sampled.full.height/sampled.height
+                        m.values[5]=pos.dx.x/det*sampled.full.height/sampled.height
+                        m.values[12]=(-pos.dy.y*pos.origin.x+pos.dy.x*pos.origin.y)/det
+                        m.values[13]=(pos.dx.y*pos.origin.x-pos.dx.x*pos.origin.y)/det
+                        panelLayer.renderEffect=effect
+                        panelLayer.record(this,layoutDirection,androidx.compose.ui.unit.IntSize(size.width.toInt(),size.height.toInt())) {
+                            withTransform({ transform(m) }) { drawLayer(sampled.layer) }
+                        }
+                        drawLayer(panelLayer)
+                    }
+                }
                 if (!lake.reportedFirstDraw) {
                     lake.reportedFirstDraw = true; noteFirstGlassDraw(sampled.width, sampled.height)
                 }

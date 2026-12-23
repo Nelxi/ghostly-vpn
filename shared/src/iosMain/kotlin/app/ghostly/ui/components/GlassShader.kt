@@ -21,3 +21,5 @@ internal actual fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassBa
     canvas.restore()
     return true
 }
+
+internal actual val usesInlineGlassBackdrop: Boolean = true
