@@ -1,0 +1,29 @@
+name: Build Apple Silicon package
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Package native Apple Silicon app
+        run: |
+          ./gradlew :desktopApp:packageDmg --console=plain
+          mkdir -p out
+          cp "$(find desktopApp/build/compose/binaries/main/dmg -name '*.dmg' | head -1)" out/Ghostly-macOS-AppleSilicon.dmg
+          python3 tools/release/check-desktop.py macOS-AppleSilicon
+          cd out
+          shasum -a 256 Ghostly-macOS-AppleSilicon.dmg > SHA256-macOS-AppleSilicon.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostly-macOS-AppleSilicon
+          compression-level: 0
+          path: out/*

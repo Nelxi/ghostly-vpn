@@ -10,7 +10,7 @@ permissions:
   contents: write
   actions: read
 concurrency:
-  group: publish-verified-0.3.82
+  group: publish-verified-0.3.83
   cancel-in-progress: false
 jobs:
   publish:
@@ -51,10 +51,10 @@ jobs:
         run: python3 tools/release/assemble-all.py
       - name: Publish complete release
         run: |
-          gh release view v0.3.82 >/dev/null 2>&1 || gh release create v0.3.82 --target "$GITHUB_SHA" --title 'Ghostly 0.3.82' --notes-file docs/releases/0.3.82.md --draft
-          gh release view v0.3.82 --json isDraft --jq .isDraft | grep -qx true
-          gh release upload v0.3.82 out/* --clobber
-          gh release edit v0.3.82 --draft=false --latest
+          gh release view v0.3.83 >/dev/null 2>&1 || gh release create v0.3.83 --target "$GITHUB_SHA" --title 'Ghostly 0.3.83' --notes-file docs/releases/0.3.83.md --draft
+          gh release view v0.3.83 --json isDraft --jq .isDraft | grep -qx true
+          gh release upload v0.3.83 out/* --clobber
+          gh release edit v0.3.83 --draft=false --latest
       - name: Update both download mirrors
         env:
           MIRROR_KEY: ${{ secrets.RELEASE_MIRROR_KEY }}
@@ -70,7 +70,7 @@ jobs:
           for ENDPOINT in "$NL_ENDPOINT" "$FI_ENDPOINT"; do
             read -r HOST PORT <<< "$ENDPOINT"
             echo "::add-mask::$HOST"
-            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/release_key -p "$PORT" "root@$HOST" "0.3.82 $HASH"
+            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -i ~/.ssh/release_key -p "$PORT" "root@$HOST" "0.3.83 $HASH"
           done
           curl -fsSL https://ghostlyvpn.com/dl/latest.json -o public-latest.json
           echo "$HASH  public-latest.json" | sha256sum -c -
