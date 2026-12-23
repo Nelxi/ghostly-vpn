@@ -30,12 +30,21 @@ object UnifiedDelay {
 
     fun measure(proxy: Proxy, url: String, method: String = Probe.httpMethod): Long {
         LoopbackAuthenticator.install() // legacy JVM-proxy callers only; not scoped candidate sessions
-        return runCatching { measureOrThrow(proxy, url, method) }.getOrDefault(-1L)
+        return probeResult { measureOrThrow(proxy, url, method) }
     }
 
     /** Take a caller-owned socket so scoped authentication and cancellation never touch JVM global auth. */
-    fun viaConnection(socket: Socket, url: String, connect: (String, Int) -> Unit): Long =
-        runCatching { measureOrThrow(Proxy.NO_PROXY, url, Probe.httpMethod, socket, connect) }.getOrDefault(-1L)
+    fun viaConnection(socket: Socket, url: String, method: String = Probe.httpMethod, connect: (String, Int) -> Unit): Long =
+        probeResult { measureOrThrow(Proxy.NO_PROXY, url, method, socket, connect) }
+
+    private class BodyLimit : Exception()
+    private inline fun probeResult(check: () -> Long): Long = try {
+        check()
+    } catch (_: BodyLimit) {
+        Probe.UNAVAILABLE // the configured GET is too large to attest; don't blame or switch the route
+    } catch (_: Exception) {
+        -1L
+    }
 
     private fun measureOrThrow(proxy: Proxy, url: String, method: String, provided: Socket? = null,
                                connect: ((String, Int) -> Unit)? = null): Long {
@@ -72,9 +81,9 @@ object UnifiedDelay {
 
             val samples = ArrayList<Long>(Latency.SAMPLES)
             repeat(Latency.SAMPLES) {
-                val r = runCatching { exchange(out, inp, request, method, expected) }.getOrNull()
-                if (r != null) samples += r.ms
-                if (r == null || !r.reusable) return Latency.settle(samples).takeIf { it > 0 } ?: warmMs
+                val r = exchange(out, inp, request, method, expected) ?: return -1
+                samples += r.ms
+                if (!r.reusable) return Latency.settle(samples)
             }
             Latency.settle(samples)
         }
@@ -87,33 +96,57 @@ object UnifiedDelay {
         val start = System.nanoTime()
         out.write(request)
         out.flush()
-        val head = readHead(inp) ?: return null
+        val deadline = start + TIMEOUT_MS * 1_000_000L
+        val head = readHead(inp, deadline) ?: return null
         val ms = ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1)
         val lines = head.split("\r\n")
-        val code = lines.first().split(' ').getOrNull(1)?.toIntOrNull() ?: return null
+        val status = lines.first().split(' ', limit = 3)
+        if (status.size < 2 || status[0] !in setOf("HTTP/1.1", "HTTP/1.0") || status[1].length != 3) return null
+        val code = status[1].toIntOrNull() ?: return null
         if (code !in 200..399 || (expected != null && code != expected)) return null
         val headers = lines.drop(1).mapNotNull { l ->
             val i = l.indexOf(':')
             if (i <= 0) null else l.substring(0, i).trim().lowercase() to l.substring(i + 1).trim().lowercase()
-        }.toMap()
-        if (headers["connection"] == "close") return Reply(ms, false)
-        val noBody = method == "HEAD" || code == 204 || code == 304
-        val length = headers["content-length"]?.toLongOrNull()
-        val reusable = runCatching {
-            when {
-                noBody -> true
-                headers["transfer-encoding"]?.contains("chunked") == true -> skipChunked(inp)
-                length != null && length in 0..MAX_BODY.toLong() -> skip(inp, length)
-                else -> false
+        }.groupBy({ it.first }, { it.second })
+        val close = headers["connection"].orEmpty().flatMap { it.split(',') }.any { it.trim() == "close" } ||
+            lines.first().startsWith("HTTP/1.0 ")
+        if (method == "HEAD" || code == 204 || code == 304) return Reply(ms, !close)
+
+        // Timing ends at headers, but GET only succeeds after the entire, bounded response. Failure
+        // to drain is not the same as a COMPLETE non-reusable response. Don't keep an earlier RTT
+        // if the selected route stops carrying data during this probe.
+        val encodings = headers["transfer-encoding"].orEmpty().flatMap { it.split(',') }.map { it.trim() }
+        val lengths = headers["content-length"].orEmpty().flatMap { it.split(',') }.map { it.trim() }.distinct()
+        return when {
+            encodings.isNotEmpty() -> {
+                if (lengths.isNotEmpty() || encodings.last() != "chunked" || !skipChunked(inp, deadline)) null
+                else Reply(ms, !close)
             }
-        }.getOrDefault(false)
-        return Reply(ms, reusable)
+            lengths.isNotEmpty() -> {
+                val n = lengths.singleOrNull()?.toLongOrNull() ?: return null
+                if (n > MAX_BODY) throw BodyLimit()
+                if (n < 0 || !skip(inp, n, deadline)) null else Reply(ms, !close)
+            }
+            else -> if (drainToEof(inp, deadline)) Reply(ms, false) else null
+        }
     }
 
-    private fun readHead(inp: InputStream): String? {
+    private fun drainToEof(inp: InputStream, deadline: Long): Boolean {
+        var total = 0
+        val buf = ByteArray(8192)
+        while (total <= MAX_BODY && System.nanoTime() - deadline < 0) {
+            val n = inp.read(buf, 0, minOf(buf.size, MAX_BODY + 1 - total))
+            if (n < 0) return true
+            total += n
+            if (total > MAX_BODY) throw BodyLimit()
+        }
+        return false
+    }
+
+    private fun readHead(inp: InputStream, deadline: Long): String? {
         val buf = ByteArrayOutputStream()
         var match = 0
-        while (buf.size() < MAX_HEAD) {
+        while (buf.size() < MAX_HEAD && System.nanoTime() - deadline < 0) {
             val b = inp.read()
             if (b < 0) return null
             buf.write(b)
@@ -128,10 +161,11 @@ object UnifiedDelay {
         return null
     }
 
-    private fun skip(inp: InputStream, n: Long): Boolean {
+    private fun skip(inp: InputStream, n: Long, deadline: Long): Boolean {
         var left = n
         val tmp = ByteArray(8192)
         while (left > 0) {
+            if (System.nanoTime() - deadline >= 0) return false
             val r = inp.read(tmp, 0, minOf(tmp.size.toLong(), left).toInt())
             if (r < 0) return false
             left -= r
@@ -139,26 +173,34 @@ object UnifiedDelay {
         return true
     }
 
-    private fun skipChunked(inp: InputStream): Boolean {
+    private fun skipChunked(inp: InputStream, deadline: Long): Boolean {
         var total = 0L
-        while (true) {
-            val line = readLine(inp) ?: return false
-            val size = line.substringBefore(';').trim().toLongOrNull(16) ?: return false
+        var overhead = 0
+        while (System.nanoTime() - deadline < 0) {
+            val line = readLine(inp, deadline) ?: return false
+            overhead += line.length + 2
+            if (overhead > MAX_HEAD) return false
+            val size = line.substringBefore(';').trim().toLongOrNull(16)?.takeIf { it >= 0L } ?: return false
+            if (size > MAX_BODY - total) throw BodyLimit()
             if (size == 0L) {
                 // trailers until an empty line
-                while (true) {
-                    val t = readLine(inp) ?: return false
+                while (System.nanoTime() - deadline < 0 && overhead <= MAX_HEAD) {
+                    val t = readLine(inp, deadline) ?: return false
                     if (t.isEmpty()) return true
+                    overhead += t.length + 2
                 }
+                return false
             }
             total += size
-            if (total > MAX_BODY || !skip(inp, size) || readLine(inp) == null) return false
+            if (!skip(inp, size, deadline) || readLine(inp, deadline) != "") return false
+            overhead += 2
         }
+        return false
     }
 
-    private fun readLine(inp: InputStream): String? {
+    private fun readLine(inp: InputStream, deadline: Long): String? {
         val sb = StringBuilder()
-        while (sb.length < 1024) {
+        while (sb.length < 1024 && System.nanoTime() - deadline < 0) {
             val b = inp.read()
             if (b < 0) return null
             if (b == '\n'.code) return sb.toString().trimEnd('\r')

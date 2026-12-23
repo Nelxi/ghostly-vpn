@@ -163,6 +163,11 @@ object XrayConfigBuilder {
         return proxies.firstOrNull { tag(it) == PROXY } ?: proxies.singleOrNull()
     }
 
+    /** Only the builder-generated, route-pinned listener counts. Allocating a free port is not a probe. */
+    fun installedProbePort(config: JsonObject): Int? =
+        (config["inbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+            ?.singleOrNull { tag(it) == PROBE_IN }?.get("port")?.jsonPrimitive?.content?.toIntOrNull()
+
     private fun probeRule(server: Server, routes: JsonObject, outbounds: List<JsonObject>): JsonObject? {
         val routingKey: String
         val target: String
@@ -170,18 +175,28 @@ object XrayConfigBuilder {
             routingKey = "balancerTag"
             val original = server.config?.get("routing") as? JsonObject
             val rules = (original?.get("rules") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            target = rules.lastOrNull { it.keys.all { key -> key in setOf("type", "network", "balancerTag") } }
-                ?.get(routingKey)?.jsonPrimitive?.contentOrNull ?: return null
+            if (original?.keys?.any { it.equals("script", true) } == true) return null
+            // Same first general TCP rule as disconnected Auto preview; a later UDP/compatibility
+            // hint is not the selected group. Never turn a group result into per-member coverage.
+            target = firstGeneralNetworkRule(rules, "tcp")?.get(routingKey)?.jsonPrimitive?.contentOrNull ?: return null
             val balancers = (routes["balancers"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            val balancer = balancers.firstOrNull { tag(it) == target } ?: return null
-            val selectors = (balancer["selector"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
-            val fallback = balancer["fallbackTag"]?.jsonPrimitive?.contentOrNull
+            val balancer = balancers.singleOrNull { tag(it) == target } ?: return null
+            val selectors = (balancer["selector"] as? JsonArray)?.map {
+                (it as? JsonPrimitive)?.takeIf { p -> p.isString && p.content.isNotBlank() }?.content ?: return null
+            } ?: return null
             val members = outbounds.filter { outbound ->
                 val name = tag(outbound) ?: return@filter false
-                name == fallback || selectors.any { name.startsWith(it) }
+                selectors.any { name.startsWith(it) }
             }
-            if (selectors.isEmpty() || members.isEmpty() ||
-                members.any { it["protocol"]?.jsonPrimitive?.contentOrNull !in PING_PROTOCOLS }) return null
+            if (members.isEmpty() || members.any { it["protocol"]?.jsonPrimitive?.contentOrNull !in PING_PROTOCOLS }) return null
+            val fallback = if ("fallbackTag" in balancer) {
+                val name = (balancer["fallbackTag"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+                outbounds.singleOrNull { tag(it) == name } ?: return null
+            } else outbounds.firstOrNull() ?: return null
+            // Re-entered loopbacks may be intercepted by ordinary split/direct rules. Without a
+            // proven private fallback chain, report unavailable. A terminal blackhole fails closed.
+            val fp = fallback["protocol"]?.jsonPrimitive?.contentOrNull
+            if (fp != "blackhole" && fp !in PING_PROTOCOLS) return null
         } else {
             routingKey = "outboundTag"
             target = pingOutbound(outbounds.filterNot { tag(it)?.startsWith("xp-") == true })?.let(::tag) ?: return null

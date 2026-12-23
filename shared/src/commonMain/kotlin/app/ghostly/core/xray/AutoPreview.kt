@@ -81,7 +81,7 @@ internal fun autoPreview(base: JsonObject, protocols: Set<String>, probe: String
     val observed = burst["subjectSelector"].strings() ?: return null
     if (all.size !in 1..128 || groups.size !in 1..32 || rules.size > 256 || observed.size !in 1..128) return null
 
-    val main = rules.firstOrNull { rule -> rule.keys.all { it in routeKeys } && rule.catchesTcp() } ?: return null
+    val main = firstGeneralNetworkRule(rules, "tcp") ?: return null
     val outbounds = linkedSetOf<String>()
     val balancers = linkedMapOf<String, JsonObject>()
     val routes = linkedMapOf<String, String>()
