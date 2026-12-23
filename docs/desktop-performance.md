@@ -31,9 +31,21 @@ a real Compose window and checks repeated hiding/restoring, resumed content draw
 
 The first command opens a real GPU window, warms up for five seconds and samples frame-clock intervals
 for the rest of a 25-second run. It cycles Home, Settings and Servers every two seconds at a fixed
-night sky, using fake profiles and VPN state in a temporary directory. It writes `frames.txt` and a
-window screenshot. The second command stays open for manual navigation until closed. Neither command
-uses the running VPN or its stored profiles. `-PperfApi=DIRECT3D` overrides the renderer for comparison.
+night sky, using fake profiles and VPN state in a temporary directory. It writes `frames.txt`, not a
+screenshot. The second command stays open for manual navigation until closed. Neither command uses
+the running VPN or its stored profiles. `-PperfApi=DIRECT3D` overrides the renderer for comparison.
+
+To keep the chat usable during an automated run, use `-PperfFocusable=false -PperfPosition=top-right`
+(or `top-left`). Leave the preview visible, not minimized or covered. The default viewport remains
+1180 × 780 dp. Compare both builds under the same focus, placement, size and monitor conditions.
+The report samples only the preview's focus, showing, minimized, and client-size state twice per
+second. It cannot detect occlusion or tell when a frame actually reaches the display.
+
+Choose `-PperfScenario=home` or `servers` to hold one live, animated page. `cycle` (the default in
+timed runs) mixes stationary periods with page transitions. Compare matching scenarios; this is
+not a transition-only measurement. Keep JFR runs separate from ordinary timing runs.
+`-PperfScreenshot=true` opts into capturing the screen rectangle after timing. It may include
+overlapping windows, so leave this off on a working desktop.
 
 ## Observations on 2026-11-28
 

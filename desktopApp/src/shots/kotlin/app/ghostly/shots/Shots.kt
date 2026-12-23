@@ -1,6 +1,8 @@
 package app.ghostly.shots
 
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -123,8 +125,23 @@ private fun performancePreview(output: String, seconds: Int) {
     // Same renderer defaults as the application, without touching the real instance or its VPN.
     app.ghostly.desktop.configureDesktopRendering()
     val out = File(output).apply { mkdirs() }
+    val scenario = System.getProperty("ghostly.perf.scenario", "default")
+    val demo = when (scenario) {
+        "default" -> if (seconds <= 0) "tab:HOME" else "tabs:2000"
+        "cycle" -> "tabs:2000"
+        "home" -> "tab:HOME"
+        "servers" -> "tab:SERVERS"
+        else -> error("perfScenario must be default, cycle, home or servers")
+    }
+    val focusable = System.getProperty("ghostly.perf.focusable", "true").toBooleanStrict()
+    val alignment = when (System.getProperty("ghostly.perf.position", "default")) {
+        "default" -> null
+        "top-left" -> Alignment.TopStart
+        "top-right" -> Alignment.TopEnd
+        else -> error("perfPosition must be default, top-left or top-right")
+    }
     val dir = Files.createTempDirectory("ghostly-perf-").toFile()
-    val shot = Shot("performance", "HOME", desktop = true, vpn = "connected", demo = if (seconds <= 0) "tab:HOME" else "tabs:2000", features = seconds <= 0)
+    val shot = Shot("performance", "HOME", desktop = true, vpn = "connected", demo = demo, features = seconds <= 0)
     seed(dir, shot)
     runBlocking { app.ghostly.i18n.L10n.load("ru") }
     val controller = GhostlyController(ShotPlatform(dir.absolutePath, shot.demo, true, if (shot.features) DemoStage() else null), ShotBackend(shot.vpn))
@@ -144,7 +161,12 @@ private fun performancePreview(output: String, seconds: Int) {
         androidx.compose.ui.window.Window(
             onCloseRequest = ::exitApplication,
             title = if (shot.features) "Ghostly demo — test VPN and proxies" else "Ghostly performance preview",
-            state = androidx.compose.ui.window.rememberWindowState(width = 1180.dp, height = 780.dp),
+            state = if (alignment == null) {
+                androidx.compose.ui.window.rememberWindowState(width = 1180.dp, height = 780.dp)
+            } else {
+                androidx.compose.ui.window.rememberWindowState(position = WindowPosition(alignment), width = 1180.dp, height = 780.dp)
+            },
+            focusable = focusable,
         ) {
             if (app.ghostly.desktop.hostOs == app.ghostly.desktop.HostOs.WINDOWS) app.ghostly.desktop.WindowsChrome.darkTitleBar(window)
             androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -152,10 +174,32 @@ private fun performancePreview(output: String, seconds: Int) {
                 val start = System.nanoTime()
                 var last = 0L
                 var cpuStart = 0L
+                var nextVisibilitySample = 0L
+                var samples = 0
+                var focused = 0
+                var showing = 0
+                var minimized = 0
+                var clientWidth = 0
+                var clientHeight = 0
+                var sizeChanges = 0
                 while (System.nanoTime() - start < seconds.coerceAtLeast(10) * 1_000_000_000L) {
                     androidx.compose.runtime.withFrameNanos { now ->
                         if (System.nanoTime() - start >= 5_000_000_000L) {
                             if (cpuStart == 0L) cpuStart = cpuTimeNanos()
+                            // Sample our own window twice per second, never inspect other windows. A window
+                            // can be "showing" and still be occluded; these fields do not measure display presents.
+                            if (now >= nextVisibilitySample) {
+                                nextVisibilitySample = now + 500_000_000L
+                                val w = window.contentPane.width
+                                val h = window.contentPane.height
+                                if (samples > 0 && (w != clientWidth || h != clientHeight)) sizeChanges++
+                                clientWidth = w
+                                clientHeight = h
+                                samples++
+                                if (window.isFocused) focused++
+                                if (window.isShowing) showing++
+                                if ((window.extendedState and java.awt.Frame.ICONIFIED) != 0) minimized++
+                            }
                             if (last != 0L) intervals.add((now - last) / 1_000_000.0)
                             last = now
                         }
@@ -169,7 +213,9 @@ private fun performancePreview(output: String, seconds: Int) {
                     "cpuSeconds=${(cpuTimeNanos() - cpuStart) / 1e9}" +
                     " renderApi=${window.renderApi} displayHz=${window.graphicsConfiguration.device.displayMode.refreshRate}" +
                     " over180Hz=${intervals.count { it > 1000.0 / 180 }} over120Hz=${intervals.count { it > 1000.0 / 120 }}" +
-                    " over60Hz=${intervals.count { it > 1000.0 / 60 }} warmupSeconds=5"
+                    " over60Hz=${intervals.count { it > 1000.0 / 60 }} warmupSeconds=5" +
+                    " demo=$demo focusable=$focusable windowSamples=$samples focused=$focused showing=$showing minimized=$minimized" +
+                    " clientAwtUnits=${clientWidth}x${clientHeight} sizeChanges=$sizeChanges dpiScale=${window.graphicsConfiguration.defaultTransform.scaleX}"
                 File(out, "frames.txt").writeText(report)
                 println(report)
                 if (java.lang.Boolean.getBoolean("ghostly.perf.screenshot")) {
