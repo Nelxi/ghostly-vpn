@@ -915,5 +915,6 @@
  "Каскад": "Kaskade",
  "Через Москву": "Melalui Moskwa",
  "У каждого прокси свой порт. Сервер основного подключения выбирается отдельно.": "Setiap proksi memiliki port sendiri. Server koneksi utama dipilih secara terpisah.",
- "Порт уже занят. Выбери другой.": "Port sudah digunakan. Pilih port lain."
+ "Порт уже занят. Выбери другой.": "Port sudah digunakan. Pilih port lain.",
+ "Не удалось переключиться на выбранный сервер": "Tidak dapat beralih ke server yang dipilih"
 }

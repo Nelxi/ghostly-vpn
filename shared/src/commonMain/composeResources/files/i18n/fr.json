@@ -915,5 +915,6 @@
  "Каскад": "Cascade",
  "Через Москву": "Via Moscou",
  "У каждого прокси свой порт. Сервер основного подключения выбирается отдельно.": "Chaque proxy a son propre port. Le serveur de la connexion principale se choisit séparément.",
- "Порт уже занят. Выбери другой.": "Ce port est déjà utilisé. Choisissez-en un autre."
+ "Порт уже занят. Выбери другой.": "Ce port est déjà utilisé. Choisissez-en un autre.",
+ "Не удалось переключиться на выбранный сервер": "Impossible de basculer vers le serveur sélectionné"
 }

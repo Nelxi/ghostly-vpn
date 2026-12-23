@@ -148,7 +148,12 @@ class DesktopMihomoBackend(private val platform: DesktopPlatform, private val xr
                 process = null
                 return@withContext
             }
-            client.applyPicks(plan.picks)
+            if (!client.applyPicks(plan.picks)) {
+                client.close()
+                stopBlocking()
+                _state.value = VpnState.Failed(tr("Не удалось переключиться на выбранный сервер"), retryable = false)
+                return@withContext
+            }
             if (!tun && settings.desktopMode == DesktopMode.SYSTEM_PROXY) {
                 osPortFile.parentFile.mkdirs()
                 osPortFile.writeText(osPort.toString())

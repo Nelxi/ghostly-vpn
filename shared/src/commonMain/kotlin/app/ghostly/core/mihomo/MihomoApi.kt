@@ -141,15 +141,15 @@ class MihomoApi(val port: Int, private val secret: String) {
     }.getOrDefault(emptyList())
 
     /** Applies picks from [MihomoConfigBuilder]; provider picks are resolved to names first. */
-    suspend fun applyPicks(picks: List<MihomoPick>): Boolean {
-        var ok = true
-        for (p in picks) {
-            val choice = p.choice ?: p.provider?.let { providerProxies(it).getOrNull(p.providerIndex) } ?: continue
-            ok = select(p.group, choice) && ok
-        }
-        if (picks.isNotEmpty()) closeConnections()
-        return ok
-    }
+    suspend fun applyPicks(picks: List<MihomoPick>): Boolean = confirmPicks(
+        picks, ::providerProxies, ::select, selected = { group ->
+            runCatching {
+                val r = client.get { endpoint("proxies", group) }
+                if (!r.status.isSuccess()) null else
+                    JsonX.parseToJsonElement(r.bodyAsText()).jsonObject["now"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
+        }, close = ::closeConnections,
+    )
 
     /** Drops live connections so they reconnect through the newly selected proxy. */
     suspend fun closeConnections() {
