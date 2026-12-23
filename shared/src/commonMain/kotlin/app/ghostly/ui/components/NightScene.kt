@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Vertices
 import androidx.compose.ui.graphics.VertexMode
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -609,40 +610,79 @@ private class Camera {
 
 private class CurtainSpan(val curtain: Curtain, val start: Int, val envelope: FloatArray)
 
-/** Independent textured strips in one GPU submission per curtain, instead of one draw per column. */
-private class AuroraMesh {
-    private val points = ArrayList<Offset>()
+/** Mutable input columns only. Each published Vertices has its own independent encoded arrays. */
+internal class AuroraColumns {
+    private var geometry = FloatArray(64 * 3)
     private val textures = ArrayList<Offset>()
-    private val colors = ArrayList<Color>()
     private val indices = ArrayList<Int>()
-    private val paint = Paint()
 
-    // UVs and triangle indices depend only on the strip number. Retain the longest
-    // prefix this scene has seen; only geometry and opacity change between curtains.
-    fun clear() { points.clear(); colors.clear() }
+    // Keep references to 256 boxed sRGB whites. A generic lookup returns the stored entry without
+    // unboxing/reboxing the same color four times for every strip.
+    private class PaletteView<T>(private val entries: List<T>) : AbstractList<T>(), RandomAccess {
+        private var values = ByteArray(64)
+        var columns = 0
+            private set
+        override val size: Int get() = columns * 4
+        override fun get(index: Int): T = entries[values[index ushr 2].toInt() and 255]
+        fun append(value: Byte) {
+            if (columns == values.size) values = values.copyOf(values.size * 2)
+            values[columns++] = value
+        }
+        fun reset() { columns = 0 }
+    }
+
+    private val points = object : AbstractList<Offset>(), RandomAccess {
+        override val size: Int get() = count * 4
+        override fun get(index: Int): Offset {
+            val p = (index ushr 2) * 3
+            val corner = index and 3
+            val x = geometry[p]
+            return Offset(if (corner == 1 || corner == 2) x + 1f else x, geometry[p + if (corner < 2) 1 else 2])
+        }
+    }
+    private val colors = PaletteView(whites)
+    private val count: Int get() = colors.columns
+    val empty: Boolean get() = count == 0
+
+    fun clear() { colors.reset() }
 
     fun column(x: Float, top: Float, height: Float, alpha: Float) {
-        val i = points.size
-        points.add(Offset(x, top)); points.add(Offset(x + 1f, top))
-        points.add(Offset(x + 1f, top + height)); points.add(Offset(x, top + height))
+        val p = count * 3
+        if (p == geometry.size) geometry = geometry.copyOf(geometry.size * 2)
+        geometry[p] = x
+        geometry[p + 1] = top
+        geometry[p + 2] = top + height
+        val i = count * 4
         if (i == textures.size) {
             textures.add(Offset.Zero); textures.add(Offset(1f, 0f))
             textures.add(Offset(1f, 1f)); textures.add(Offset(0f, 1f))
             indices.add(i); indices.add(i + 1); indices.add(i + 2)
             indices.add(i); indices.add(i + 2); indices.add(i + 3)
         }
-        val color = Color.White.copy(alpha = alpha)
-        repeat(4) { colors.add(color) }
+        colors.append((Color.White.copy(alpha = alpha).toArgb() ushr 24).toByte())
     }
 
+    fun snapshot(): Vertices = Vertices(
+        VertexMode.Triangles, points, textures.subList(0, count * 4), colors, indices.subList(0, count * 6),
+    )
+
+    private companion object {
+        val whites = List(256) { Color((it shl 24) or 0xffffff) }
+    }
+}
+
+/** Independent textured strips in one GPU submission per curtain, instead of one draw per column. */
+private class AuroraMesh {
+    private val columns = AuroraColumns()
+    private val paint = Paint()
+
+    fun clear() = columns.clear()
+    fun column(x: Float, top: Float, height: Float, alpha: Float) = columns.column(x, top, height, alpha)
+
     fun draw(canvas: androidx.compose.ui.graphics.Canvas, brush: Brush) {
-        if (points.isEmpty()) return
+        if (columns.empty) return
         brush.applyTo(Size(1f, 1f), paint, 1f)
-        val n = points.size
-        val vertices = Vertices(
-            VertexMode.Triangles, points, textures.subList(0, n), colors, indices.subList(0, n / 4 * 6),
-        )
-        canvas.drawVertices(vertices, BlendMode.Modulate, paint)
+        canvas.drawVertices(columns.snapshot(), BlendMode.Modulate, paint)
     }
 }
 
