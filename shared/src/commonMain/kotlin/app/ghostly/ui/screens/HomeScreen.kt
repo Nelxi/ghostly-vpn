@@ -56,6 +56,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -81,6 +85,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.ghostly.core.GhostlyController
+import app.ghostly.core.model.Ping
 import app.ghostly.core.model.Profile
 import app.ghostly.core.model.Server
 import app.ghostly.core.vpn.Haptic
@@ -117,29 +122,52 @@ import app.ghostly.i18n.tr
 
 /** Everything the home screen shows, gathered once and shared by the phone and desktop layouts. */
 @Stable
-class HomeModel(
+internal class HomeModel(
     val state: VpnState,
     val orb: OrbState,
-    val traffic: Traffic,
+    val live: HomeLiveState,
     val server: Server?,
     val profile: Profile?,
-    val ping: Long?,
-    val pinging: Boolean,
-    val now: Long,
     val down: SnapshotStateList<Float>,
     val up: SnapshotStateList<Float>,
     /** mihomo: how many selector groups drive the traffic (0 when Xray or none). */
     val mihomoGroups: Int,
 )
 
+/** Fast streams are read by their own labels, not while constructing the whole home layout. */
+@Stable
+internal class HomeLiveState(
+    val clock: LongState,
+    val traffic: State<Traffic>,
+    pings: State<Map<String, Ping>>,
+    pending: State<Set<String>>,
+    selectedId: String?,
+) {
+    val ping by derivedStateOf(structuralEqualityPolicy()) { pings.value[selectedId]?.ms }
+    val pinging by derivedStateOf(structuralEqualityPolicy()) { selectedId in pending.value }
+}
+
+/** Same two effects (including initial sample and clear order), but their keys are read in this scope. */
 @Composable
-fun rememberHome(controller: GhostlyController): HomeModel {
+internal fun RecordHomeTraffic(
+    traffic: State<Traffic>, orb: OrbState, down: SnapshotStateList<Float>, up: SnapshotStateList<Float>,
+) {
+    val sample = traffic.value
+    LaunchedEffect(sample) {
+        down.add(sample.downSpeed.toFloat()); if (down.size > 48) down.removeAt(0)
+        up.add(sample.upSpeed.toFloat()); if (up.size > 48) up.removeAt(0)
+    }
+    LaunchedEffect(orb) { if (orb != OrbState.CONNECTED) { down.clear(); up.clear() } }
+}
+
+@Composable
+private fun rememberHome(controller: GhostlyController): HomeModel {
     val state by controller.state.collectAsState()
-    val traffic by controller.backend.traffic.collectAsState()
+    val traffic = controller.backend.traffic.collectAsState()
     val selectedId by controller.selectedServerId.collectAsState()
     val profiles by controller.profiles.collectAsState()
-    val pings by controller.pings.collectAsState()
-    val pinging by controller.pinging.collectAsState()
+    val pings = controller.pings.collectAsState()
+    val pinging = controller.pinging.collectAsState()
     val liveGroups by controller.mihomoGroups.groups.collectAsState()
     val staticGroups by controller.staticMihomoGroups.collectAsState()
     val settings by controller.settings.collectAsState()
@@ -154,18 +182,17 @@ fun rememberHome(controller: GhostlyController): HomeModel {
     }
     val down = remember { mutableStateListOf<Float>() }
     val up = remember { mutableStateListOf<Float>() }
-    LaunchedEffect(traffic) {
-        down.add(traffic.downSpeed.toFloat()); if (down.size > 48) down.removeAt(0)
-        up.add(traffic.upSpeed.toFloat()); if (up.size > 48) up.removeAt(0)
+    RecordHomeTraffic(traffic, orb, down, up)
+    val now = remember { mutableLongStateOf(GhostlyController.now()) }
+    LaunchedEffect(Unit) { while (true) { now.longValue = GhostlyController.now(); delay(1000) } }
+    val live = remember(now, traffic, pings, pinging, server?.id) { HomeLiveState(now, traffic, pings, pinging, server?.id) }
+    // Selectors are mihomo's: right after a switch to Xray the old groups must not linger on the card.
+    val groupCount by remember(controller) { derivedStateOf(structuralEqualityPolicy()) {
+        if (settings.core == app.ghostly.core.model.CoreType.MIHOMO) liveGroups.ifEmpty { staticGroups }.size else 0
+    } }
+    return remember(state, orb, live, server, profile, groupCount) {
+        HomeModel(state, orb, live, server, profile, down, up, groupCount)
     }
-    LaunchedEffect(orb) { if (orb != OrbState.CONNECTED) { down.clear(); up.clear() } }
-    var now by remember { mutableLongStateOf(GhostlyController.now()) }
-    LaunchedEffect(Unit) { while (true) { now = GhostlyController.now(); delay(1000) } }
-    return HomeModel(
-        state, orb, traffic, server, profile, pings[server?.id]?.ms, server?.id in pinging, now, down, up,
-        // Selectors are mihomo's: right after a switch to Xray the old groups must not linger on the card.
-        mihomoGroups = if (settings.core == app.ghostly.core.model.CoreType.MIHOMO) liveGroups.ifEmpty { staticGroups }.size else 0,
-    )
 }
 
 /** The ghost is the big button: what a tap on it does, for screen readers. */
@@ -244,7 +271,7 @@ private fun HomePlates(m: HomeModel, controller: GhostlyController, onPickServer
     val sub = m.profile?.takeIf { it.url != null || it.info != null }
     Row(modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         ServerPlate(m, onPickServer, Modifier.weight(1f).fillMaxHeight().appear(0))
-        if (sub != null) SubscriptionPlate(sub, m.now, controller, Modifier.weight(1f).fillMaxHeight().appear(1))
+        if (sub != null) SubscriptionPlate(sub, m.live.clock, controller, Modifier.weight(1f).fillMaxHeight().appear(1))
     }
 }
 
@@ -276,7 +303,7 @@ fun HomeDesktop(controller: GhostlyController, onAdd: () -> Unit, onServers: () 
                     Column(Modifier.fillMaxWidth().height(skyH).tabSky(Tab.HOME)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(greeting(m.now, controller.platform.utcOffsetMinutes()), style = MaterialTheme.typography.headlineMedium)
+                                HomeGreeting(m.live.clock, controller)
                                 m.profile?.let { app.ghostly.ui.components.FlagText(it.name, style = MaterialTheme.typography.bodyMedium, color = c.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
                             app.ghostly.ui.components.NoticeBell(controller)
@@ -298,8 +325,8 @@ fun HomeDesktop(controller: GhostlyController, onAdd: () -> Unit, onServers: () 
                         HomePlates(m, controller, onPickServer = onServers)
                         AnimatedVisibility(m.orb == OrbState.CONNECTED, enter = expandVertically(clip = false), exit = shrinkVertically(clip = false)) {
                             Row(Modifier.fillMaxWidth().pageFade(this, 220, 160).padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                SpeedPlate(tr("Загрузка"), Icons.Rounded.ArrowDownward, m.traffic.downSpeed, m.traffic.downTotal, m.down, c.ok, Modifier.weight(1f))
-                                SpeedPlate(tr("Отдача"), Icons.Rounded.ArrowUpward, m.traffic.upSpeed, m.traffic.upTotal, m.up, c.accent, Modifier.weight(1f))
+                                SpeedPlate(tr("Загрузка"), Icons.Rounded.ArrowDownward, m.live.traffic, true, m.down, c.ok, Modifier.weight(1f))
+                                SpeedPlate(tr("Отдача"), Icons.Rounded.ArrowUpward, m.live.traffic, false, m.up, c.accent, Modifier.weight(1f))
                             }
                         }
                         m.profile?.notice?.let { n ->
@@ -319,6 +346,26 @@ fun HomeDesktop(controller: GhostlyController, onAdd: () -> Unit, onServers: () 
             }
         }
     }
+}
+
+@Composable
+private fun HomeGreeting(clock: LongState, controller: GhostlyController) {
+    val label by remember(clock, controller) { homeGreeting(clock) { controller.platform.utcOffsetMinutes() } }
+    Text(label, style = MaterialTheme.typography.headlineMedium)
+}
+
+internal fun homeGreeting(clock: LongState, offsetMinutes: () -> Int): State<String> =
+    derivedStateOf(structuralEqualityPolicy()) { greeting(clock.longValue, offsetMinutes()) }
+
+@Composable
+private fun SessionDuration(clock: LongState, since: Long, style: TextStyle) {
+    RollingText(Format.duration(clock.longValue - since), style = style)
+}
+
+@Composable
+private fun LiveSpeed(traffic: State<Traffic>, down: Boolean, style: TextStyle, color: Color) {
+    val sample = traffic.value
+    RollingText(Format.speed(if (down) sample.downSpeed else sample.upSpeed), style = style, color = color)
 }
 
 /** Time-of-day greeting for the desktop header (local clock). */
@@ -421,18 +468,18 @@ private fun StatusBlock(m: HomeModel, controller: GhostlyController, modifier: M
                     val since = (m.state as? VpnState.Connected)?.since
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(placeName(m) + " · ", style = line, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (since != null) RollingText(Format.duration(m.now - since), style = line)
+                        if (since != null) SessionDuration(m.live.clock, since, line)
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val small = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
                         Icon(Icons.Rounded.ArrowDownward, null, tint = c.ok, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(3.dp))
-                        RollingText(Format.speed(m.traffic.downSpeed), style = small, color = c.ink3)
+                        LiveSpeed(m.live.traffic, true, small, c.ink3)
                         Spacer(Modifier.width(14.dp))
                         Icon(Icons.Rounded.ArrowUpward, null, tint = c.accent, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(3.dp))
-                        RollingText(Format.speed(m.traffic.upSpeed), style = small, color = c.ink3)
+                        LiveSpeed(m.live.traffic, false, small, c.ink3)
                     }
                 }
                 StatusLine.FAILED -> Column {
@@ -569,9 +616,10 @@ private fun ServerPlate(m: HomeModel, onClick: () -> Unit, modifier: Modifier) {
                     m.mihomoGroups > 0 -> tr("группы: {0}", m.mihomoGroups)
                     server == null -> tr("Выбрать сервер")
                     else -> {
+                        val ms = m.live.ping
                         val ping = when {
-                            m.pinging -> "···"
-                            m.ping != null && m.ping > 0 -> tr("{0} мс", m.ping)
+                            m.live.pinging -> "···"
+                            ms != null && ms > 0 -> tr("{0} мс", ms)
                             else -> null
                         }
                         // The country is the title already: the line names the server itself (or its protocol).
@@ -595,46 +643,65 @@ private fun Bubble(icon: ImageVector) {
 
 /** How long the subscription lasts: a small ring and the date (or the traffic when there is no end). */
 @Composable
-private fun SubscriptionPlate(profile: Profile, now: Long, controller: GhostlyController, modifier: Modifier) {
+private fun SubscriptionPlate(profile: Profile, clock: LongState, controller: GhostlyController, modifier: Modifier) {
     val c = Ghost.colors
     val nav = LocalSubscriptionNav.current
-    val info = profile.info
+    val view by remember(profile, clock, controller) {
+        subscriptionClockView(profile, clock) { controller.platform.utcOffsetMinutes() }
+    }
     GlassCard(modifier, shape = RoundedCornerShape(22.dp), padding = 14.dp, onClick = { nav.open(profile.id) }) {
         Row(Modifier.fillMaxHeight().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            val left = (info?.expire ?: 0) * 1000 - now
-            val tone = when {
-                info == null || info.unlimitedTime -> lerp(Color(0xFFBFC4CF), c.accent, c.lit)
-                left <= 0 -> c.bad
-                left < 3 * 86_400_000L -> c.warn
-                else -> lerp(Color(0xFFBFC4CF), c.accent, c.lit)
+            val tone = when (view.tone) {
+                ExpiryTone.EXPIRED -> c.bad
+                ExpiryTone.SOON -> c.warn
+                ExpiryTone.NORMAL -> lerp(Color(0xFFBFC4CF), c.accent, c.lit)
             }
-            val (num, unit, frac) = ringLeft(left)
-            RingProgress(if (info == null || info.unlimitedTime) 1f else frac, tone, Modifier.size(34.dp), stroke = 3.dp)
+            RingProgress(view.fraction, tone, Modifier.size(34.dp), stroke = 3.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                val head = when {
-                    info == null -> profile.name
-                    info.unlimitedTime -> tr("Бессрочно")
-                    left <= 0 -> tr("Истекла")
-                    else -> "$num $unit"
-                }
-                SwapText(head, MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), if (tone == c.bad || tone == c.warn) tone else c.ink)
+                SwapText(view.head, MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), if (tone == c.bad || tone == c.warn) tone else c.ink)
                 Spacer(Modifier.height(3.dp))
-                val sub = when {
-                    info == null -> Format.updatedAgo(profile.updatedAt, now)
-                    !info.unlimitedTime && left > 0 -> tr("до {0}", Format.dateShort(info.expire, controller.platform.utcOffsetMinutes()))
-                    info.unlimitedTraffic -> "${Format.bytes(info.used)} · ∞"
-                    else -> tr("{0} из {1}", Format.bytes(info.used), Format.bytes(info.total))
-                }
-                Text(sub, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(view.sub, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
+internal enum class ExpiryTone { NORMAL, SOON, EXPIRED }
+internal data class SubscriptionClockView(val head: String, val sub: String, val fraction: Float, val tone: ExpiryTone)
+
+internal fun subscriptionClockView(profile: Profile, clock: LongState, offsetMinutes: () -> Int): State<SubscriptionClockView> =
+    derivedStateOf(structuralEqualityPolicy()) {
+        val info = profile.info
+        when {
+            info == null -> SubscriptionClockView(profile.name, Format.updatedAgo(profile.updatedAt, clock.longValue), 1f, ExpiryTone.NORMAL)
+            info.unlimitedTime -> SubscriptionClockView(tr("Бессрочно"), trafficSummary(info), 1f, ExpiryTone.NORMAL)
+            else -> {
+                val left = info.expire * 1000 - clock.longValue
+                val (num, unit, frac) = ringLeft(left)
+                val tone = when {
+                    left <= 0 -> ExpiryTone.EXPIRED
+                    left < 3 * 86_400_000L -> ExpiryTone.SOON
+                    else -> ExpiryTone.NORMAL
+                }
+                SubscriptionClockView(
+                    if (left <= 0) tr("Истекла") else "$num $unit",
+                    if (left > 0) tr("до {0}", Format.dateShort(info.expire, offsetMinutes())) else trafficSummary(info),
+                    frac, tone,
+                )
+            }
+        }
+    }
+
+private fun trafficSummary(info: app.ghostly.core.model.SubscriptionInfo): String = if (info.unlimitedTraffic)
+    "${Format.bytes(info.used)} · ∞" else tr("{0} из {1}", Format.bytes(info.used), Format.bytes(info.total))
+
 /** Live traffic one way (desktop): the speed rolling, the total, a sparkline. */
 @Composable
-private fun SpeedPlate(label: String, icon: ImageVector, speed: Long, total: Long, history: List<Float>, color: Color, modifier: Modifier) {
+private fun SpeedPlate(label: String, icon: ImageVector, traffic: State<Traffic>, down: Boolean, history: List<Float>, color: Color, modifier: Modifier) {
+    val sample = traffic.value
+    val speed = if (down) sample.downSpeed else sample.upSpeed
+    val total = if (down) sample.downTotal else sample.upTotal
     val c = Ghost.colors
     GlassCard(modifier, shape = RoundedCornerShape(22.dp), padding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
