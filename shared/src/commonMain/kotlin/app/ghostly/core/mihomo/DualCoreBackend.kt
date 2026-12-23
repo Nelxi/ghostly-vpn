@@ -74,6 +74,9 @@ class DualCoreBackend(
         .stateIn(scope, SharingStarted.Eagerly, VpnState.Idle)
     override val traffic: StateFlow<Traffic> = active.flatMapLatest { it.traffic }.stateIn(scope, SharingStarted.Eagerly, Traffic())
 
+    // The Xray adapter invalidates its generation on disconnect. Mihomo never publishes a session here.
+    override val extraSocks get() = xray.extraSocks
+
     override fun needsPermission(): Boolean = xray.needsPermission()
 
     override suspend fun requestPermission(): Boolean = xray.requestPermission()

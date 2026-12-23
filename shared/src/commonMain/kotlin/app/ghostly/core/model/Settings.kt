@@ -11,6 +11,16 @@ enum class ExtraProxyType(val title: String, val scheme: String) {
     HTTP("HTTP", "http"),
 }
 
+@Serializable
+enum class ExtraProxyMode { MANUAL, FAILOVER }
+
+/** A manual choice's actual transport constraints; kept even if that row disappears from a subscription. */
+@Serializable
+data class ExtraProxyKind(
+    val protocol: String, val network: String, val security: String, val flow: String,
+    val whitelist: Boolean, val reserve: Boolean,
+)
+
 /**
  * An additional local proxy: its own port and login, and its own server. Everything that enters it leaves
  * through that server, whatever the main connection uses — server auto-switching never touches it.
@@ -30,6 +40,11 @@ data class ExtraProxy(
     /** Runtime only: rebuilt from the protected profile store, never duplicated into settings.json. */
     @kotlinx.serialization.Transient
     val outbound: JsonObject? = null,
+    val mode: ExtraProxyMode = ExtraProxyMode.MANUAL,
+    val autoCountry: String? = null,
+    val autoKind: ExtraProxyKind? = null,
+    /** Rebuilt only for a core startup. Never write provider configuration into user settings. */
+    @kotlinx.serialization.Transient val autoCandidates: List<Server> = emptyList(),
 ) {
     /** Up when the tunnel is: switched on, a valid port and a server that still exists. */
     val ready: Boolean get() = enabled && outbound != null && port in 1024..65535
