@@ -55,6 +55,11 @@ internal fun Server.autoCandidateKind(): ExtraProxyKind? {
 
 private val remoteProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria", "socks", "http", "wireguard")
 
+/** Explicit auto binding is scoped before lookup; a duplicate restored ID cannot mask another provider. */
+internal fun ExtraProxy.explicitAutoTarget(profiles: List<Profile>, id: String): Server? =
+    profiles.singleOrNull { it.id == profileId }?.servers?.singleOrNull { it.id == id }
+        ?.takeIf { it.autoCandidateKind() != null }
+
 /** Never widen country, transport, pool or provider when an anchored row disappears. */
 internal fun ExtraProxy.permittedServers(profiles: List<Profile>): List<Server> {
     val profile = profiles.singleOrNull { it.id == profileId } ?: return emptyList()
