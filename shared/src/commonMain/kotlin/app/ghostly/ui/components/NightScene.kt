@@ -92,7 +92,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.tan
 import kotlin.random.Random
 
 /*
@@ -556,6 +555,9 @@ private val GLITTER: List<FloatArray> = Random(17).let { r ->
 private val WAVELETS: List<FloatArray> = Random(29).let { r ->
     List(34) { floatArrayOf(r.nextFloat(), r.nextFloat() * 1.4f, 0.6f + r.nextFloat() * 0.8f, r.nextFloat()) }
 }
+
+// These seeded shapes never change; only their camera, light and motion do.
+private val seedShape = SceneSeedShape(GLITTER, WAVELETS, MOON_RAYS)
 
 /** Reeds in the near corners: side (−1 left, 1 right), x from the edge (dp), height (dp), lean, phase, kind (0 stalk, 1 blade, 2 cattail). */
 private val REEDS: List<FloatArray> = Random(53).let { r ->
@@ -1138,7 +1140,7 @@ fun NightScene(
                 MOON_RAYS.forEachIndexed { i, r ->
                     val shot = if (!reduce && i == shotRay && shotQ < 1f) sin(PI.toFloat() * shotQ) else 0f
                     val len = reach * r[1] * (0.88f + 0.12f * wave(7_000, r[3])) * (1f + 0.9f * shot)
-                    val half = tan((0.55f + 0.7f * r[2]) * PI.toFloat() / 180f)
+                    val half = seedShape.moonRayHalfWidth(i)
                     val a = (0.075f + 0.035f * wave(5_300, r[3]) + 0.12f * shot) * moonPower
                     withTransform({
                         translate(mx, my)
@@ -1501,14 +1503,14 @@ fun NightScene(
                             drawCircle(DOT_GLOW, 1f, Offset.Zero, alpha = (0.55f * power).coerceIn(0f, 1f), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(tint, BlendMode.Modulate))
                         }
                         val stroke = 1.1.dp.toPx()
-                        GLITTER.forEach { g ->
+                        GLITTER.forEachIndexed { index, g ->
                             val t = g[0]
-                            val y = hz + 2.dp.toPx() + t.pow(1.7f) * depthH
+                            val y = hz + 2.dp.toPx() + seedShape.glitterDepth(index) * depthH
                             val fan = (5f + 58f * t).dp.toPx() * zoom * widen
                             val x = lx + g[1] * fan + wave(4_300, g[3]) * (1f + 4f * t).dp.toPx() * motion
                             val tw = (0.5f + 0.5f * wave(g[4].toLong(), g[3])).pow(3f)
-                            val a = (power * (1f - t).pow(1.2f) * (0.12f + 0.88f * tw) * (1f - 0.55f * abs(g[1]))).coerceIn(0f, 1f)
-                            if (a <= 0.01f) return@forEach
+                            val a = (power * seedShape.glitterFade(index) * (0.12f + 0.88f * tw) * (1f - 0.55f * abs(g[1]))).coerceIn(0f, 1f)
+                            if (a <= 0.01f) return@forEachIndexed
                             val half = (1.2f + 7f * t).dp.toPx() * g[2] * zoom * (0.6f + 0.4f * tw)
                             drawLine(tint.copy(alpha = a), Offset(x - half, y), Offset(x + half, y), stroke * (0.8f + 0.6f * t), StrokeCap.Round)
                         }
@@ -1560,16 +1562,16 @@ fun NightScene(
                     // the surface: small wavelets catching the light, tiny and dense far off, wider near us; the
                     // nearer one is, the faster it slides past as the camera travels (the water lies flat)
                     val waveletInk = lerp(lineColor, Color.White, 0.25f * dayK)
-                    WAVELETS.forEach { v ->
+                    WAVELETS.forEachIndexed { index, v ->
                         val t = v[0]
-                        val y = hz + 3.dp.toPx() + t.pow(1.9f) * (h - hz) * 0.95f
+                        val y = hz + 3.dp.toPx() + seedShape.waveletDepth(index) * (h - hz) * 0.95f
                         val depth = 0.6f + 1.2f * t
                         val u = (((v[1] + loop(60_000L + (v[3] * 30_000f).toLong()) * 0.25f - yaw * depth) % 1.4f) + 1.4f) % 1.4f - 0.2f
                         val x = u * w
                         val ww = (6f + 46f * t).dp.toPx() * v[2] * zoom
                         val bob = 0.5f + 0.5f * wave(3_900L + (v[3] * 2_000f).toLong(), v[3])
                         val a = (0.05f + 0.05f * e + 0.07f * dayK) * (0.35f + 0.65f * bob) * (1f - 0.35f * t)
-                        if (a <= 0.005f || x < -ww || x > w + ww) return@forEach
+                        if (a <= 0.005f || x < -ww || x > w + ww) return@forEachIndexed
                         val hh = ww * (0.16f + 0.06f * bob)
                         drawArc(
                             waveletInk.copy(alpha = a.coerceIn(0f, 1f)), 200f, 140f, false,
