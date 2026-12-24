@@ -89,10 +89,8 @@ fun rememberStage(controller: GhostlyController, enabled: Boolean): StageState? 
 fun StageOverlay(stage: StageState) {
     val c = Ghost.colors
     val design = app.ghostly.ui.theme.LocalDesign.current
-    var frame by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) withFrameNanos { frame = it } }
     Canvas(Modifier.fillMaxSize()) {
-        frame // redraw every frame
+        // Audio state already invalidates this draw when its values change.
         val a = stage.a
         val w = size.width
         val h = size.height

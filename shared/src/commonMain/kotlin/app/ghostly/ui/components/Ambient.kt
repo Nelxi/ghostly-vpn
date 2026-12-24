@@ -48,12 +48,15 @@ class StepClock(initial: Float = 1f) {
     suspend fun run(durationMs: Int, maxStepMs: Long = 34L) {
         state.floatValue = 0f
         var acc = 0L
+        val durationNs = durationMs.toLong() * 1_000_000L
+        val maxStepNs = maxStepMs * 1_000_000L
         var last = -1L
-        while (acc < durationMs) {
+        while (acc < durationNs) {
             androidx.compose.runtime.withFrameNanos { t ->
-                if (last >= 0L) acc += ((t - last) / 1_000_000L).coerceIn(0L, maxStepMs)
+                // Retain sub-millisecond time: 180 Hz frames are ~5.56 ms, not 5 ms.
+                if (last >= 0L) acc += (t - last).coerceIn(0L, maxStepNs)
                 last = t
-                state.floatValue = (acc.toFloat() / durationMs).coerceAtMost(1f)
+                state.floatValue = (acc.toFloat() / durationNs).coerceAtMost(1f)
             }
         }
         state.floatValue = 1f

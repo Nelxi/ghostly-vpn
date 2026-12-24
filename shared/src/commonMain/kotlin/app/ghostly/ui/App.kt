@@ -336,10 +336,11 @@ fun GhostlyApp(controller: GhostlyController) {
                             transitionSpec = { travelSpec() },
                             modifier = Modifier.fillMaxSize().predictiveCard(tabPeek, app.ghostly.ui.screens.peekBrush()),
                         ) { t ->
+                            val pageMove = rememberPageExitMove(heading, t != tab)
                             androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (t == tab),
-                                app.ghostly.ui.components.LocalAmbientTime provides rememberTravelDecorClock(heading, t != tab, controller.platform.isDesktop),
+                                app.ghostly.ui.components.LocalAmbientTime provides rememberTravelDecorClock(pageMove, t != tab, controller.platform.isDesktop),
                             ) {
-                            Box(Modifier.fillMaxSize().travel(this@AnimatedContent, heading, leaving = t != tab), contentAlignment = Alignment.TopCenter) {
+                            Box(Modifier.fillMaxSize().travel(this@AnimatedContent, pageMove, leaving = t != tab), contentAlignment = Alignment.TopCenter) {
                                 Box(Modifier.widthIn(max = 620.dp).fillMaxSize()) {
                                     when (t) {
                                         Tab.HOME -> HomeScreen(controller, onPickServer = { pickerOpen = true }, contentPadding = pad)
@@ -589,6 +590,23 @@ internal fun <T : Enum<T>> rememberPageMove(to: T): PageMove {
         clock.run(PAGE_MS)
     }
     val progress = remember(clock, to) { androidx.compose.runtime.derivedStateOf { if (startedFor.value != to) 0f else clock.value } }
+    return remember(heading, progress) { PageMove(heading, progress) }
+}
+
+/** An already outgoing page finishes its own exit even when another tap restarts the incoming clock. */
+@Composable
+internal fun rememberPageExitMove(incoming: PageMove, leaving: Boolean): PageMove {
+    if (!leaving) return incoming
+    val heading = remember { incoming.heading }
+    val clock = remember { app.ghostly.ui.components.StepClock(0f) }
+    LaunchedEffect(Unit) {
+        // Match the incoming transition's first-drawn-frame start.
+        androidx.compose.runtime.withFrameNanos { }
+        clock.run(PAGE_MS)
+    }
+    val progress = remember(clock) { object : androidx.compose.runtime.State<Float> {
+        override val value: Float get() = clock.value
+    } }
     return remember(heading, progress) { PageMove(heading, progress) }
 }
 

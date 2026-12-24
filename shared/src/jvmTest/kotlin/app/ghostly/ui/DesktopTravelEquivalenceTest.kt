@@ -49,6 +49,23 @@ class DesktopTravelEquivalenceTest {
     @Test fun normalTransitionMatchesReference() = compare(false)
     @Test fun reducedMotionMatchesReference() = compare(true)
 
+    @Test fun independentExitsPreserveSingleClickPixelsAndLifecycle() {
+        for (reduce in listOf(false, true)) {
+            val reference = runTrace(true, reduce, singleChange = true)
+            val candidate = runTrace(true, reduce, independentExits = true, singleChange = true)
+            assertEquals(reference.lifecycle, candidate.lifecycle)
+            assertEquals(reference.pixels, candidate.pixels)
+        }
+    }
+
+    @Test fun independentExitsRetainInterruptedPageInputsAndLifecycle() {
+        val reference = runTrace(true, false)
+        val candidate = runTrace(true, false, independentExits = true)
+        assertEquals(reference.retainedEdits, candidate.retainedEdits)
+        assertEquals(reference.lifecycle, candidate.lifecycle)
+        assertEquals(reference.liveAtEnd, candidate.liveAtEnd)
+    }
+
     @Test fun diagnoseDecorativeDrawsWhileOutgoingPageIsInvisible() {
         for (reduce in listOf(false, true)) {
             val reference = runTrace(true, reduce)
@@ -74,7 +91,8 @@ class DesktopTravelEquivalenceTest {
         assertEquals(reference.pixels, candidate.pixels, "A captured frame differs")
     }
 
-    private fun runTrace(candidate: Boolean, reduce: Boolean, freezeExperimental: Boolean = false): Trace {
+    private fun runTrace(candidate: Boolean, reduce: Boolean, freezeExperimental: Boolean = false,
+                         independentExits: Boolean = false, singleChange: Boolean = false): Trace {
         val ambient = mutableLongStateOf(0L)
         var invisibleDecorDraws = 0
         var target by mutableStateOf(Page.A)
@@ -103,10 +121,11 @@ class DesktopTravelEquivalenceTest {
                             onDispose { live.remove(page); events += "-$page@$frame" }
                         }
                         val leaving = page != target
-                        val clock = rememberTravelDecorClock(move, leaving, desktop = freezeExperimental)
+                        val pageMove = if (independentExits) rememberPageExitMove(move, leaving) else move
+                        val clock = rememberTravelDecorClock(pageMove, leaving, desktop = freezeExperimental)
                         CompositionLocalProvider(LocalAmbientTime provides clock) {
                         val decorClock = LocalAmbientTime.current
-                        Canvas(Modifier.fillMaxSize().travel(this@AnimatedContent, move, leaving)) {
+                        Canvas(Modifier.fillMaxSize().travel(this@AnimatedContent, pageMove, leaving)) {
                             if (Snapshot.withoutReadObservation { leaving && move.progress.value > 0.8f }) invisibleDecorDraws++
                             val phase = (decorClock.value % 1600L) / 1600f
                             val x = 6f + page.ordinal * 13 + edit.intValue
@@ -128,7 +147,9 @@ class DesktopTravelEquivalenceTest {
             for (i in 0..250) {
                 frame = i
                 ambient.longValue = 16L * i
-                when (i) {
+                if (singleChange) {
+                    if (i == 10) target = Page.B
+                } else when (i) {
                     4 -> checkNotNull(live[Page.A]).intValue = 9
                     10, 40, 92, 130 -> target = Page.B
                     28, 84 -> target = Page.A

@@ -153,7 +153,9 @@ private fun performancePreview(output: String, seconds: Int) {
         "cycle" -> "tabs:2000"
         "home" -> "tab:HOME"
         "servers" -> "tab:SERVERS"
-        else -> error("perfScenario must be default, cycle, home or servers")
+        "rapid" -> "tabs:200"
+        "stress" -> "tabs:200"
+        else -> error("perfScenario must be default, cycle, home, servers, rapid or stress")
     }
     val focusable = System.getProperty("ghostly.perf.focusable", "true").toBooleanStrict()
     val alignment = when (System.getProperty("ghostly.perf.position", "default")) {
@@ -192,6 +194,7 @@ private fun performancePreview(output: String, seconds: Int) {
                 androidx.compose.ui.window.rememberWindowState(position = WindowPosition(alignment), width = 1180.dp, height = 780.dp)
             },
             focusable = focusable,
+            alwaysOnTop = java.lang.Boolean.getBoolean("ghostly.perf.alwaysOnTop"),
         ) {
             if (app.ghostly.desktop.hostOs == app.ghostly.desktop.HostOs.WINDOWS) app.ghostly.desktop.WindowsChrome.darkTitleBar(window)
             androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -210,6 +213,13 @@ private fun performancePreview(output: String, seconds: Int) {
                 var sizeChanges = 0
                 while (System.nanoTime() - start < seconds.coerceAtLeast(10) * 1_000_000_000L) {
                     androidx.compose.runtime.withFrameNanos { now ->
+                        if (scenario == "stress") {
+                            // Interrupt page travel while reallocating GPU surfaces at two viewport sizes.
+                            val large = (System.nanoTime() - start) / 800_000_000L % 2L == 0L
+                            val width = if (large) 1180 else 940
+                            val height = if (large) 780 else 650
+                            if (window.width != width || window.height != height) window.setSize(width, height)
+                        }
                         if (System.nanoTime() - start >= 5_000_000_000L) {
                             if (fromEpochMs == 0L) {
                                 fromEpochMs = System.currentTimeMillis()
@@ -241,10 +251,12 @@ private fun performancePreview(output: String, seconds: Int) {
                     "over25ms=${intervals.count { it > 25 }} over50ms=${intervals.count { it > 50 }} " +
                     "cpuSeconds=${(cpuTimeNanos() - cpuStart) / 1e9}" +
                     " renderApi=${window.renderApi} displayHz=${window.graphicsConfiguration.device.displayMode.refreshRate}" +
+                    " gpuCache=${System.getProperty("skiko.gpu.resourceCacheLimit")}" +
                     " over180Hz=${intervals.count { it > 1000.0 / 180 }} over120Hz=${intervals.count { it > 1000.0 / 120 }}" +
                     " over60Hz=${intervals.count { it > 1000.0 / 60 }} warmupSeconds=5" +
                     " fromEpochMs=$fromEpochMs toEpochMs=${System.currentTimeMillis()} vpn=$vpn reducedMotion=$reducedMotion" +
                     " demo=$demo focusable=$focusable windowSamples=$samples focused=$focused showing=$showing minimized=$minimized" +
+                    " alwaysOnTop=${window.isAlwaysOnTop}" +
                     " clientAwtUnits=${clientWidth}x${clientHeight} sizeChanges=$sizeChanges dpiScale=${window.graphicsConfiguration.defaultTransform.scaleX}"
                 File(out, "frames.txt").writeText(report)
                 println(report)

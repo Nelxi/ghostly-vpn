@@ -9,7 +9,7 @@ into a textured triangle mesh per curtain, including their existing heights, col
 same surface is reused for the reflection. This removes software-bitmap painting and bitmap replacement
 on every camera-size change. These changes are shared with Android.
 
-Windows defaults to Skiko OpenGL and a 64 MiB GPU resource cache. Explicit `skiko.renderApi` and
+Windows defaults to Skiko OpenGL and a 128 MiB GPU resource cache. Explicit `skiko.renderApi` and
 `skiko.gpu.resourceCacheLimit` overrides are respected, and Skiko keeps its renderer fallback mechanism.
 This changes neither the VPN cores nor Swing's rendering backend.
 
@@ -91,3 +91,32 @@ Each application JVM was fresh; 5 s warm-up and ~15 s sampled per run. Order: A1
 Typical OpenGL intervals barely changed, but long stalls were less frequent. OpenGL remains the better choice for tail latency on this machine. These are Compose frame-clock intervals from an unfocused synthetic workload, not displayed frames, proof of a minimum FPS, or evidence for integrated GPUs/Android. Slow intervals remain. Combined correctness gates: 41 UI JVM tests (including synthetic pixel/lifecycle checks), shared Android compile, desktop preview compile.
 
 The independently reversible aurora allocation candidate `a17a63d` showed fewer allocation samples but mixed frame pacing. It is **not** in the measured combined build: `fd22e2d` reverts it; `e383675` is the otherwise identical optional source with the change enabled. The rejected exit-lifecycle experiment is not included in either version.
+
+## Rapid interruptions (2026-12-24)
+
+Outgoing pages now retain their own exit clock and direction instead of restarting when another tab
+is selected. The incoming page still follows the shared travel clock. This applies to desktop/mobile
+tabs and settings subpages. Single-click raster frames match the previous transition, and interrupted
+returns preserve local edits and the existing disposal lifecycle. StepClock now accumulates nanoseconds
+instead of rounding each frame down to integer milliseconds; its 34 ms stall limit remains unchanged.
+
+Windows retains OpenGL with a bounded 128 MiB reusable GPU cache. Process-local 256 MiB tests brought
+no additional improvement; Direct3D had worse tail latency and was rejected. Explicit overrides still win.
+
+Matched visible-window pair: baseline shared module from `2cdf90e`, 64 MiB cache, versus the updated
+module and 128 MiB cache. Same runner, simulated connected VPN, fixed 22:00 sky, automatic tab switches
+every 200 ms, 180 Hz monitor, 1164 x 741 client, density 1, nonfocusable, always on top. Each run lasted
+25 seconds including 5 seconds warm-up; 39 visibility samples per run, no minimizing or size changes.
+
+| Build | Mean ms | P95 ms | P99 ms | Intervals over 50 ms / ~20 s |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 31.35 | 55.67 | 61.50 | 75 |
+| Updated | 26.81 | 49.85 | 56.09 | 33 |
+
+These are frame-clock intervals from a rapid-switch workload, not input-to-presentation latency.
+Long frames remain. Earlier unfocused runs without always-on-top placement were variable and are
+not used for this pair. No scene FPS cap, bitmap readback, static background or reduced blur was added.
+
+Reproduce the live workload with `:desktopApp:performancePreview -PperfScenario=rapid -PperfSeconds=25
+-PperfAlwaysOnTop=true -PperfFocusable=false -PperfPosition=top-right`. `-PperfGpuCache=128M` overrides
+only that preview process. The report records both its cache setting and always-on-top status.

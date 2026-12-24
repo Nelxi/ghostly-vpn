@@ -102,6 +102,7 @@ class ComposeWindowActivationTest {
                 }
             }
             Window(onCloseRequest = ::exitApplication, state = state, visible = visible,
+                alwaysOnTop = true, focusable = false,
                 title = "Ghostly restore regression test") {
                 SideEffect { ref.set(window) }
                 Canvas(Modifier.fillMaxSize()) {
