@@ -37,11 +37,14 @@
 | | |
 |---|---|
 | Сайт | [ghostlyvpn.com](https://ghostlyvpn.com/) |
+| Резервный сайт | [ghostlynex.fun](https://ghostlynex.fun/) |
 | Скачать и установить | [ghostlyvpn.com/download](https://ghostlyvpn.com/download) |
 | Telegram-канал | [@GhostlyVpnRu](https://t.me/GhostlyVpnRu) |
 | Telegram-бот (подписка и оплата) | [@GhostlyVPNruBot](https://t.me/GhostlyVPNruBot) |
 | Поддержка | [@GhostlySupportBot](https://t.me/GhostlySupportBot) |
 | Приложение и исходный код | [github.com/Nelxi/ghostly-vpn](https://github.com/Nelxi/ghostly-vpn) |
+| Зеркало выпусков | [Скачать на SourceForge](https://sourceforge.net/projects/ghostly-vpn/) |
+| Каталог Android | [Скачать на Uptodown](https://app-ghostly-vpn.ru.uptodown.com/android) · пакет `app.ghostly.vpn` |
 
 Если нашли похожий сайт или аккаунт, сверьте адрес со [списком официальных ссылок Ghostly VPN](https://ghostlyvpn.com/about).
 Другие проекты с похожим названием к нам не относятся.
@@ -60,6 +63,11 @@
 поэтому одинаково плавная и на флагмане, и на простом телефоне.
 
 ## Скачать
+
+Основные файлы доступны в [GitHub Releases](https://github.com/Nelxi/ghostly-vpn/releases/latest),
+копии выпусков для всех платформ — на [SourceForge](https://sourceforge.net/projects/ghostly-vpn/).
+Для Android также есть [карточка Ghostly на Uptodown](https://app-ghostly-vpn.ru.uptodown.com/android):
+разработчик Nelxi, пакет `app.ghostly.vpn`. Версия в каталоге может обновляться после проверки площадкой.
 
 | Платформа | Файл |
 |---|---|
