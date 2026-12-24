@@ -152,20 +152,24 @@ private fun Modifier.smokedSurface(shape: Shape, depth: PlateDepth, statusEdge: 
         val stroke = Stroke(width = 2f * 1.dp.toPx())
         onDrawWithContent {
             val sampled = lake?.sampler
-            val pos = if(sampled != null) opticalPlacement(lake, coords) else null
-            if (sampled != null && pos != null && size.width >= 2 && size.height >= 2) {
-                val inline = effect != null && drawGlassBackdrop(effect)
+            val drawable = sampled != null && size.width >= 2 && size.height >= 2
+            val inline = drawable && usesInlineGlassBackdrop && effect != null &&
+                inlineGlassAvailable(lake, coords) && drawGlassBackdrop(effect)
+            // A native backdrop needs no scene-to-pane projection: the canvas already has it.
+            val pos = if (drawable && !inline) opticalPlacement(lake, coords) else null
+            if (sampled != null && drawable && (inline || pos != null)) {
                 if(!inline) {
                     lake.frame
-                    val det=pos.dx.x*pos.dy.y-pos.dx.y*pos.dy.x
+                    val placement = checkNotNull(pos)
+                    val det=placement.dx.x*placement.dy.y-placement.dx.y*placement.dy.x
                     if(kotlin.math.abs(det)>0.0001f) {
                         val m=androidx.compose.ui.graphics.Matrix()
-                        m.values[0]=pos.dy.y/det*sampled.full.width/sampled.width
-                        m.values[1]=-pos.dx.y/det*sampled.full.width/sampled.width
-                        m.values[4]=-pos.dy.x/det*sampled.full.height/sampled.height
-                        m.values[5]=pos.dx.x/det*sampled.full.height/sampled.height
-                        m.values[12]=(-pos.dy.y*pos.origin.x+pos.dy.x*pos.origin.y)/det
-                        m.values[13]=(pos.dx.y*pos.origin.x-pos.dx.x*pos.origin.y)/det
+                        m.values[0]=placement.dy.y/det*sampled.full.width/sampled.width
+                        m.values[1]=-placement.dx.y/det*sampled.full.width/sampled.width
+                        m.values[4]=-placement.dy.x/det*sampled.full.height/sampled.height
+                        m.values[5]=placement.dx.x/det*sampled.full.height/sampled.height
+                        m.values[12]=(-placement.dy.y*placement.origin.x+placement.dy.x*placement.origin.y)/det
+                        m.values[13]=(placement.dx.y*placement.origin.x-placement.dx.x*placement.origin.y)/det
                         panelLayer.renderEffect=effect
                         panelLayer.record(this,layoutDirection,androidx.compose.ui.unit.IntSize(size.width.toInt(),size.height.toInt())) {
                             withTransform({ transform(m) }) { drawLayer(sampled.layer) }
@@ -319,16 +323,15 @@ fun Modifier.sheen(interaction: MutableInteractionSource, color: Color = Color.W
 fun Modifier.orbitBorder(active: Boolean, color: Color, corner: Dp, width: Dp = 1.5.dp): Modifier = composed {
     val a by animateFloatAsState(if (active) 1f else 0f, tween(450))
     val reduce = LocalReduceMotion.current
-    val phase = if (active && !reduce) {
-        ambientFloat(0f, 1f, 3400, LinearEasing).value
-    } else 0.125f
+    val phase = if (active && !reduce) ambientFloat(0f, 1f, 3400, LinearEasing) else null
     drawWithContent {
         drawContent()
         if (a > 0.01f) {
+            val position = phase?.value ?: 0.125f
             val n = 36
             val stops = Array(n + 1) { i ->
                 val x = i.toFloat() / n
-                val d = abs(x - phase).let { min(it, 1f - it) }
+                val d = abs(x - position).let { min(it, 1f - it) }
                 x to color.copy(alpha = a * (1f - d / 0.17f).coerceIn(0f, 1f))
             }
             val sw = width.toPx()

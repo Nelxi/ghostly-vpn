@@ -153,7 +153,8 @@ private fun performancePreview(output: String, seconds: Int) {
         "cycle" -> "tabs:2000"
         "home" -> "tab:HOME"
         "servers" -> "tab:SERVERS"
-        else -> error("perfScenario must be default, cycle, home or servers")
+        "stress" -> "tabs:200"
+        else -> error("perfScenario must be default, cycle, home, servers or stress")
     }
     val focusable = System.getProperty("ghostly.perf.focusable", "true").toBooleanStrict()
     val alignment = when (System.getProperty("ghostly.perf.position", "default")) {
@@ -210,6 +211,13 @@ private fun performancePreview(output: String, seconds: Int) {
                 var sizeChanges = 0
                 while (System.nanoTime() - start < seconds.coerceAtLeast(10) * 1_000_000_000L) {
                     androidx.compose.runtime.withFrameNanos { now ->
+                        if (scenario == "stress") {
+                            // Interrupt page travel while reallocating GPU surfaces at two viewport sizes.
+                            val large = (System.nanoTime() - start) / 800_000_000L % 2L == 0L
+                            val width = if (large) 1180 else 940
+                            val height = if (large) 780 else 650
+                            if (window.width != width || window.height != height) window.setSize(width, height)
+                        }
                         if (System.nanoTime() - start >= 5_000_000_000L) {
                             if (fromEpochMs == 0L) {
                                 fromEpochMs = System.currentTimeMillis()
