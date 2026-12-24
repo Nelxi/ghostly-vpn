@@ -178,11 +178,12 @@ fun SettingsScreen(controller: GhostlyController, contentPadding: PaddingValues)
         // The pages turn like the tabs do: deeper into a section forwards, back out the other way.
         transitionSpec = { app.ghostly.ui.travelSpec() },
     ) { p ->
+        val pageMove = app.ghostly.ui.rememberPageExitMove(heading, p != page)
         val back = { page = Page.MAIN }
         androidx.compose.runtime.CompositionLocalProvider(app.ghostly.ui.components.LocalAnchorsActive provides (p == page),
-            app.ghostly.ui.components.LocalAmbientTime provides app.ghostly.ui.rememberTravelDecorClock(heading, p != page, controller.platform.isDesktop),
+            app.ghostly.ui.components.LocalAmbientTime provides app.ghostly.ui.rememberTravelDecorClock(pageMove, p != page, controller.platform.isDesktop),
         ) {
-        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().travel(this@AnimatedContent, heading, leaving = p != page)) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().travel(this@AnimatedContent, pageMove, leaving = p != page)) {
         when (p) {
             Page.MAIN -> MainSettings(controller, contentPadding) { page = it }
             Page.ROUTING -> RoutingPage(controller, contentPadding, back)

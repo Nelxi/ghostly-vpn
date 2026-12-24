@@ -7,5 +7,5 @@ fun configureDesktopRendering() {
     // own fallback renderers if OpenGL cannot initialize. This does not change Swing's graphics pipeline.
     System.getProperties().putIfAbsent("skiko.renderApi", "OPENGL")
     // Bound reusable textures/blur intermediates, independently of the JVM heap limit.
-    System.getProperties().putIfAbsent("skiko.gpu.resourceCacheLimit", "64M")
+    System.getProperties().putIfAbsent("skiko.gpu.resourceCacheLimit", "128M")
 }

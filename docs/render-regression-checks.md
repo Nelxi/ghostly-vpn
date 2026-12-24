@@ -9,7 +9,7 @@ than running another monitor-rate frame coroutine. Animation rates, blur and opt
 
 Validation on Windows, OpenGL:
 
-- 358 shared JVM tests and 26 desktop tests; shared Android compilation passes.
+- 363 shared JVM tests and 26 desktop tests; shared Android compilation passes.
 - Recorded versus direct world drawing matches pixel for pixel at densities 1, 1.5 and 2, including glass.
 - Moving, scaling, fading and disposed panes match fresh scenes at densities 1 and 1.5; old pane locations
   retain no overlay. Existing ancestor clipping and high-contrast frosting checks also pass.

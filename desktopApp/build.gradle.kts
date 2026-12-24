@@ -285,11 +285,13 @@ tasks.register<JavaExec>("performancePreview") {
     systemProperty("ghostly.sky", "22:00")
     systemProperty("ghostly.perf.screenshot", providers.gradleProperty("perfScreenshot").orElse("false").get())
     systemProperty("ghostly.perf.focusable", providers.gradleProperty("perfFocusable").orElse("true").get())
+    systemProperty("ghostly.perf.alwaysOnTop", providers.gradleProperty("perfAlwaysOnTop").orElse("false").get())
     systemProperty("ghostly.perf.position", providers.gradleProperty("perfPosition").orElse("default").get())
     systemProperty("ghostly.perf.scenario", providers.gradleProperty("perfScenario").orElse("default").get())
     systemProperty("ghostly.perf.reducedMotion", providers.gradleProperty("perfReducedMotion").orElse("false").get())
     systemProperty("ghostly.perf.vpn", providers.gradleProperty("perfVpnState").orElse("connected").get())
     providers.gradleProperty("perfApi").orNull?.let { systemProperty("skiko.renderApi", it) }
+    providers.gradleProperty("perfGpuCache").orNull?.let { systemProperty("skiko.gpu.resourceCacheLimit", it) }
     jvmArgs("-Xmx1g")
     providers.gradleProperty("perfJfr").orNull?.let {
         val settings = layout.projectDirectory.file("src/shots/jfr/scene-cpu.jfc").asFile.invariantSeparatorsPath
