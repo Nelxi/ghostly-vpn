@@ -30,7 +30,7 @@
 
 Мы разрабатываем Ghostly для VPN-сервиса [ghostlyvpn.com](https://ghostlyvpn.com/). В приложении можно проверить
 подписку, баланс и список устройств, а также продлить подписку картой или по СБП. Серверы Ghostly VPN находятся
-в Нидерландах, Германии и Финляндии. Попробовать сервис можно бесплатно: первые 24 часа считаются с первого подключения.
+в Нидерландах, Германии, Финляндии и Польше. Попробовать сервис можно бесплатно: первые 24 часа считаются с первого подключения.
 
 ### Официальные ресурсы
 
@@ -75,7 +75,9 @@
 | Windows 10/11 | [Ghostly-Windows.exe](https://github.com/Nelxi/ghostly-vpn/releases/latest/download/Ghostly-Windows.exe) — обычный установщик, без прав администратора · [портативная](https://github.com/Nelxi/ghostly-vpn/releases/latest/download/Ghostly-Windows-Portable.zip) |
 | macOS | [Apple Silicon](https://github.com/Nelxi/ghostly-vpn/releases/latest/download/Ghostly-macOS-AppleSilicon.dmg) · [Intel](https://github.com/Nelxi/ghostly-vpn/releases/latest/download/Ghostly-macOS-Intel.dmg) |
 | Linux | [.deb](https://github.com/Nelxi/ghostly-vpn/releases/latest/download/Ghostly-Linux.deb) · [.rpm](https://github.com/Nelxi/ghostly-vpn/releases/latest/download/Ghostly-Linux.rpm) · [.tar.gz](https://github.com/Nelxi/ghostly-vpn/releases/latest/download/Ghostly-Linux.tar.gz) |
-| iPhone | скоро |
+| iPhone и iPad | [Подключение подписки через Happ](https://ghostlyvpn.com/download/ios). Собственный клиент Ghostly для iOS пока не выпущен. |
+
+Приложение Ghostly бесплатно; отдельно оплачивается подписка на серверы Ghostly VPN. Подписку можно использовать в Ghostly, Happ или Incy.
 
 Подписка Ghostly VPN оформляется на [ghostlyvpn.com](https://ghostlyvpn.com) или в боте [@GhostlyVPNruBot](https://t.me/GhostlyVPNruBot), первые 24 часа бесплатно. Приложение подключает и любые другие подписки VLESS / VMess / Trojan / Shadowsocks / Hysteria2.
 
