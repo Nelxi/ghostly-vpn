@@ -30,7 +30,7 @@ jobs:
           fi
   package:
     needs: check-assets
-    if: needs.check-assets.outputs.complete != 'true'
+    if: needs.check-assets.outputs.complete != 'true' && (github.event_name != 'release' || !endsWith(github.event.release.name, ' for Windows'))
     strategy:
       fail-fast: false
       matrix:
