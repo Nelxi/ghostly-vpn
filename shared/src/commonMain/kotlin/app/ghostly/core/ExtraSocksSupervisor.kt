@@ -17,7 +17,7 @@ internal fun extraAutoUnsupported(x: ExtraProxy, settings: AppSettings, windows:
 }
 
 /** Remove provider data before comparing a running listener's external policy. The name is only an anchor. */
-private fun ExtraProxy.listenerPolicy() = copy(serverName = null, outbound = null, autoCandidates = emptyList())
+private fun ExtraProxy.listenerPolicy() = copy(serverName = null, outbound = null, split = null, autoCandidates = emptyList())
 
 internal class ExtraSocksSupervisor(
     private val scope: CoroutineScope,

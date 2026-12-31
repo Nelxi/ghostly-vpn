@@ -96,7 +96,10 @@ object XrayConfigBuilder {
 
         var outbounds = (cfg["outbounds"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.map { stripMeta(it) }
         outbounds = ensureService(outbounds)
-        outbounds = outbounds + extras.map { JsonObject(stripMeta(it.outbound!!) + ("tag" to JsonPrimitive(extraTag(it)))) }
+        outbounds = outbounds + extras.flatMap { x ->
+            listOfNotNull(JsonObject(stripMeta(x.outbound!!) + ("tag" to JsonPrimitive(extraTag(x)))),
+                x.split?.let { ExtraSocksRoutes.companionOutbound(it, extraTag(x)) })
+        }
         outbounds = applyMux(outbounds, settings)
         outbounds = applyFragment(outbounds, settings)
         outbounds = applyFastOpen(outbounds, settings)
@@ -326,6 +329,11 @@ object XrayConfigBuilder {
     private fun extraInbound(x: ExtraProxy, settings: AppSettings): JsonObject = buildJsonObject {
         val account = x.takeIf { it.auth && it.user.isNotBlank() && it.pass.isNotBlank() }
         put("tag", extraTag(x))
+        if (x.split != null && settings.sniffing) putJsonObject("sniffing") {
+            put("enabled",true)
+            put("routeOnly",true)
+            putJsonArray("destOverride") { listOf("http","tls","quic").forEach { add(JsonPrimitive(it)) } }
+        }
         put("protocol", if (x.type == ExtraProxyType.SOCKS) "socks" else "http")
         put("listen", if (settings.allowLan) "0.0.0.0" else "127.0.0.1")
         put("port", x.port)
@@ -494,9 +502,9 @@ object XrayConfigBuilder {
         val (dnsRules, rest) = rules.partition { it["port"]?.jsonPrimitive?.contentOrNull == "53" }
         val out = src.toMutableMap()
         if (out["domainStrategy"] == null) out["domainStrategy"] = JsonPrimitive("IPIfNonMatch")
-        // An additional proxy is a straight pipe into its own server: no split rules, no balancer.
-        val extraRules = extras.map { x ->
-            buildJsonObject {
+        // Keep each port's provider rules before its own catch-all.
+        val extraRules = extras.flatMap { x ->
+            ExtraSocksRoutes.scoped(x.split, extraTag(x), extraTag(x), BLOCK) + buildJsonObject {
                 put("type", "field")
                 putJsonArray("inboundTag") { add(JsonPrimitive(extraTag(x))) }
                 put("outboundTag", extraTag(x))

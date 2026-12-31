@@ -4,6 +4,7 @@ import app.ghostly.core.connectionKind
 import app.ghostly.core.exitCountryFlag
 import app.ghostly.core.model.ExtraProxy
 import app.ghostly.core.model.Server
+import app.ghostly.core.model.ProviderSplit
 import kotlinx.serialization.json.*
 
 /** Ephemeral runtime values; in particular this class must not produce a credential-bearing toString. */
@@ -18,6 +19,37 @@ object ExtraSocksRoutes {
         else -> false
     }
 
+    private const val DE = "de-traffic"
+    private val matches = setOf("network", "port", "ip", "domain", "process", "protocol")
+
+    fun split(server: Server): ProviderSplit? {
+        val cfg = server.config ?: return null
+        if (server.isAuto || server.outbound != null) return null
+        val obs = (cfg["outbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: return null
+        val target = obs.singleOrNull { it.str("tag") == DE } ?: return null
+        if (target.str("protocol") !in setOf("vless","hysteria") || refersOutside(target)) return null
+        val rules = (cfg["routing"] as? JsonObject)?.get("rules") as? JsonArray ?: return null
+        val selected = rules.mapNotNull { it as? JsonObject }.filter { r ->
+            r.str("outboundTag") in setOf(DE, "block") && r.str("type") == "field" &&
+                r.keys.any { it in matches } && r.keys.all { it in matches || it == "type" || it == "outboundTag" }
+        }
+        if (selected.none { it.str("outboundTag") == DE }) return null
+        return ProviderSplit(JsonObject(target - "meta"), selected)
+    }
+
+    fun companionOutbound(split: ProviderSplit, tag: String) =
+        JsonObject(split.outbound + ("tag" to JsonPrimitive("$tag-de")))
+
+    fun scoped(split: ProviderSplit?, tag: String, inbound: String, deny: String, user: String? = null) =
+        split?.rules.orEmpty().map { r ->
+            buildJsonObject {
+                r.forEach { (k,v) -> put(k,v) }
+                putJsonArray("inboundTag") { add(inbound) }
+                if (user != null) putJsonArray("user") { add(user) }
+                put("outboundTag", if (r.str("outboundTag") == DE) "$tag-de" else deny)
+            }
+        }
+
     /** Do not flatten chains, change DNS pins, or inherit another profile's choice of outbound. */
     fun project(x: ExtraProxy, s: Server, active: JsonObject): JsonObject? {
         if (s.isAuto || s.mihomo != null || x.autoKind == null || x.autoCountry == null ||
@@ -27,7 +59,9 @@ object ExtraSocksRoutes {
         if (cfg?.containsKey("reverse") == true || (routing?.get("balancers") as? JsonArray)?.isNotEmpty() == true) return null
         val all = cfg?.get("outbounds") as? JsonArray
         val remote = all?.mapNotNull { it as? JsonObject }?.filter { it.str("protocol") !in setOf("freedom","dns","blackhole") }
-        if (all != null && (remote?.size != 1 || remote.single().str("protocol") !in protocols)) return null
+        val split = split(s)
+        val primary = remote?.filterNot { split != null && it.str("tag") == DE }
+        if (all != null && (primary?.size != 1 || primary.single().str("protocol") !in protocols)) return null
         val ob = XrayConfigBuilder.proxyOutbound(s) ?: return null
         if (ob.str("protocol") !in protocols || refersOutside(ob) || cfg?.containsKey("transport") == true) return null
         val dns = cfg?.get("dns") as? JsonObject
@@ -36,7 +70,7 @@ object ExtraSocksRoutes {
         val pins = dns?.get("hosts") as? JsonObject
         val activePins = activeDns?.get("hosts") as? JsonObject
         if (pins != null && pins.any { (k,v) -> activePins?.get(k) != v }) return null
-        val names = ServerAddressPin.names(buildJsonObject { put("outbounds", JsonArray(listOf(ob))) })
+        val names = ServerAddressPin.names(buildJsonObject { put("outbounds", JsonArray(listOfNotNull(ob,split?.outbound))) })
         if (names.isNotEmpty()) {
             val lowerNames = names.map { it.lowercase().trimEnd('.') }.toSet()
             // Active-only aliases must not silently redirect another provider's candidate. For
@@ -64,7 +98,8 @@ object ExtraSocksRoutes {
         val oldRules = rt["rules"] as? JsonArray ?: return null
         val ib = prefix + "-in"
         val deny = prefix + "-deny"
-        val newTags = routes.map { it.tag } + listOf(ib, deny)
+        val splits = routes.associate { it.tag to split(it.server) }
+        val newTags = routes.map { it.tag } + splits.filterValues { it != null }.keys.map { "$it-de" } + listOf(ib, deny)
         if (newTags.distinct().size != newTags.size || routes.distinctBy { it.user }.size != routes.size) return null
         val existing = (ins + obs).mapNotNull { (it as? JsonObject).str("tag") }.toSet()
         if (newTags.any { it in existing }) return null
@@ -85,8 +120,11 @@ object ExtraSocksRoutes {
             if (user != null) putJsonArray("user") { add(user) }
             put("outboundTag",target)
         }
-        val safeRules = routes.map { rule(it.tag,it.user) } + rule(deny)
-        val out = routes.map { JsonObject(it.outbound + ("tag" to JsonPrimitive(it.tag))) } +
+        val safeRules = routes.flatMap { scoped(splits[it.tag], it.tag, ib, deny, it.user) + rule(it.tag,it.user) } + rule(deny)
+        val out = routes.flatMap { route ->
+            listOfNotNull(JsonObject(route.outbound + ("tag" to JsonPrimitive(route.tag))),
+                splits[route.tag]?.let { companionOutbound(it,route.tag) })
+        } +
             buildJsonObject { put("tag", deny); put("protocol","blackhole") }
         return JsonObject(base + mapOf("inbounds" to JsonArray(ins + inbound), "outbounds" to JsonArray(obs + out),
             "routing" to JsonObject(rt + ("rules" to JsonArray(safeRules + oldRules)))))

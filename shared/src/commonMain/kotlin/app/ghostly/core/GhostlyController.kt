@@ -316,7 +316,7 @@ class GhostlyController(
         val auto = settings.extraProxies.any { it.enabled && it.mode == ExtraProxyMode.FAILOVER }
         // Keep private candidates out of the stored settings/reconnect key, even when a subscription changes.
         val startup = if (!auto) settings else settings.copy(extraProxies = settings.extraProxies.map { x ->
-            if (x.mode != ExtraProxyMode.FAILOVER) x else x.copy(outbound = null,
+            if (x.mode != ExtraProxyMode.FAILOVER) x else x.copy(outbound = null, split = null,
                 autoCandidates = if (x.enabled && extraAutoUnsupported(x, settings, isWindows(), backend.extraSocks != null) == null)
                     x.permittedServers(_profiles.value) else emptyList())
         })
@@ -1952,11 +1952,11 @@ class GhostlyController(
         val anchor = extraProxyServer(x)
         val next = when (mode) {
             ExtraProxyMode.MANUAL -> x.copy(mode = mode, autoCountry = null, autoKind = null, autoCandidates = emptyList(),
-                outbound = anchor?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) })
+                outbound = anchor?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) }, split = anchor?.let { app.ghostly.core.xray.ExtraSocksRoutes.split(it) })
             ExtraProxyMode.FAILOVER -> {
                 val server = anchor ?: return false
                 x.copy(mode = mode, autoCountry = server.exitCountryFlag() ?: return false, autoKind = server.autoCandidateKind() ?: return false,
-                    outbound = null, autoCandidates = emptyList())
+                    outbound = null, split = null, autoCandidates = emptyList())
             }
         }
         // Never overwrite another edit that landed after the anchor was resolved.
@@ -2026,12 +2026,13 @@ class GhostlyController(
             val target = server ?: return x
             val provider = _profiles.value.singleOrNull { p -> p.id == x.profileId && target in p.servers } ?: return x
             val exit = target.exitCountryFlag() ?: return x
-            return x.copy(profileId = provider.id, serverName = target.name, autoCountry = exit, autoKind = target.autoCandidateKind() ?: return x, outbound = null)
+            return x.copy(profileId = provider.id, serverName = target.name, autoCountry = exit, autoKind = target.autoCandidateKind() ?: return x, outbound = null, split = null)
         }
         return x.copy(
             profileId = server?.let { profileOf(it.id)?.id },
             serverName = server?.name,
             outbound = server?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) },
+            split = server?.let { app.ghostly.core.xray.ExtraSocksRoutes.split(it) },
         )
     }
 
@@ -2041,7 +2042,7 @@ class GhostlyController(
         updateSettings { s ->
             s.copy(extraProxies = s.extraProxies.map { x ->
                 if (x.mode == ExtraProxyMode.FAILOVER || x.serverName == null) x
-                else x.copy(outbound = extraProxyServer(x)?.let { app.ghostly.core.xray.XrayConfigBuilder.proxyOutbound(it) })
+                else extraProxyServer(x)?.let { bound(x, it) } ?: x.copy(outbound = null, split = null)
             })
         }
     }

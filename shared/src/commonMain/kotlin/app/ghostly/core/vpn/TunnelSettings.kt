@@ -21,7 +21,7 @@ fun AppSettings.tunnelSettings(): AppSettings = copy(
     extraProxies = extraProxies.filter { it.ready || (it.enabled && it.mode == ExtraProxyMode.FAILOVER) }.map {
         // A runtime winner (and a subscription refresh) must never be treated as a reconnect request.
         if (it.mode == ExtraProxyMode.FAILOVER) it.copy(
-            outbound = null, autoCandidates = emptyList(), serverName = null,
+            outbound = null, split = null, autoCandidates = emptyList(), serverName = null,
             user = if (it.auth) it.user else "", pass = if (it.auth) it.pass else "",
         ) else it.copy(profileId = null, serverName = null, user = if (it.auth) it.user else "", pass = if (it.auth) it.pass else "")
     },

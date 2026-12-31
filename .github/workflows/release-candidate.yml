@@ -25,8 +25,18 @@ jobs:
         run: python -m unittest discover -s tools/adaptive_routes -p "test_*.py"
       - name: Shared tests
         run: ./gradlew :shared:jvmTest --console=plain
-      # The maintainer signs these APKs locally; the private release key stays off CI.
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "GHOSTLY_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
       - name: Build APKs
+        env:
+          GHOSTLY_KEYSTORE_PASSWORD: ${{ secrets.GHOSTLY_KEYSTORE_PASSWORD }}
+          GHOSTLY_KEY_ALIAS: ${{ secrets.GHOSTLY_KEY_ALIAS }}
+          GHOSTLY_KEY_PASSWORD: ${{ secrets.GHOSTLY_KEY_PASSWORD }}
         run: ./gradlew :androidApp:assembleRelease --console=plain
       - name: Check APK permissions
         run: |

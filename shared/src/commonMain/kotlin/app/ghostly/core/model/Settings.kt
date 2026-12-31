@@ -22,8 +22,8 @@ data class ExtraProxyKind(
 )
 
 /**
- * An additional local proxy: its own port and login, and its own server. Everything that enters it leaves
- * through that server, whatever the main connection uses — server auto-switching never touches it.
+ * An additional local proxy: its own port and login, and its own server. Its own provider routes apply
+ * independently of the main connection — server auto-switching never touches it.
  * The server is remembered by subscription and name (ids move when a subscription changes).
  */
 @Serializable
@@ -40,6 +40,7 @@ data class ExtraProxy(
     /** Runtime only: rebuilt from the protected profile store, never duplicated into settings.json. */
     @kotlinx.serialization.Transient
     val outbound: JsonObject? = null,
+    @kotlinx.serialization.Transient val split: ProviderSplit? = null,
     val mode: ExtraProxyMode = ExtraProxyMode.MANUAL,
     val autoCountry: String? = null,
     val autoKind: ExtraProxyKind? = null,
@@ -313,4 +314,9 @@ data class AppSettings(
         val p = line.trim().split(Regex("\\s+"))
         if (p.size >= 2 && p[0].contains('.')) p[0].lowercase() to p[1] else null
     }.toMap()
+}
+
+/** Resolved only from the same authorized profile as the selected proxy. */
+data class ProviderSplit(val outbound: JsonObject, val rules: List<JsonObject>) {
+    override fun toString() = "ProviderSplit(redacted)"
 }
